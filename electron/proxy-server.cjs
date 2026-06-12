@@ -202,8 +202,9 @@ function startProxyServer(options = {}) {
         if (remoteServerUrl) {
           try {
             const remoteUrl = `${remoteServerUrl}${url.pathname}${url.search}`;
-            const remoteReq = https.request(
-              remoteUrl.startsWith("https") ? remoteUrl : remoteUrl,
+            const transport = remoteUrl.startsWith("https") ? https : http;
+            const remoteReq = transport.request(
+              remoteUrl,
               { method: "GET", headers: { Accept: "application/json" } },
               (proxyRes) => {
                 let body = "";
