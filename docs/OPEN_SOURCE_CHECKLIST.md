@@ -4,7 +4,8 @@ Use this before making the repository public.
 
 ## Required
 
-- Confirm the MIT License in LICENSE is the intended project license.
+- Confirm the GNU Affero General Public License v3.0 only (AGPL-3.0-only) in
+  LICENSE is the intended project license.
 - Confirm the copyright holder in LICENSE and NOTICE is correct.
 - Run `npm run check`.
 - Review `.env.local` and any local notes for secrets before initializing or

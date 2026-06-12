@@ -1,6 +1,7 @@
 # Third-Party Notices
 
-Silk Road AI Research is licensed under the MIT License. See LICENSE.
+Silk Road AI Research is licensed under the GNU Affero General Public License
+v3.0 only (AGPL-3.0-only). See LICENSE.
 
 This file summarizes npm dependency license metadata from `package-lock.json`.
 Run `npm run license:check` after dependency changes.

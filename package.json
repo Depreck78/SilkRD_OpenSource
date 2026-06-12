@@ -2,7 +2,7 @@
   "name": "silk-road-ai-research",
   "version": "0.1.0",
   "description": "AI-native research cockpit for US stocks, ETFs, crypto, and portfolio review.",
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
   "author": "Silk Road AI Research contributors",
   "type": "module",
   "engines": {

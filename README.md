@@ -16,7 +16,8 @@ It is a Vite, React, and TypeScript app with optional Alpaca-backed market data.
 
 ## Open Source Status
 
-This project is licensed under the MIT License. See LICENSE.
+This project is licensed under the GNU Affero General Public License v3.0 only
+(AGPL-3.0-only). See LICENSE.
 
 Third-party dependency license information is tracked in THIRD_PARTY_NOTICES.md.
 Run `npm run license:check` after dependency changes.
