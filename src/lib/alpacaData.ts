@@ -80,7 +80,7 @@ export async function loadAlpacaNews(asset: Asset): Promise<EvidenceItem[]> {
 
   const query = new URLSearchParams({
     symbols: asset.symbol,
-    limit: "6",
+    limit: "50",
     sort: "desc"
   });
   const response = await fetch(`/api/alpaca/data/v1beta1/news?${query}`);

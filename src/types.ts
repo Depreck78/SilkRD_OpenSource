@@ -1,4 +1,4 @@
-export type View = "research" | "portfolio" | "settings";
+export type View = "research" | "aiResearch" | "news" | "portfolio" | "settings" | "trading";
 
 export type AIProvider = "freeCloud" | "ollama" | "byoKey";
 
@@ -74,6 +74,7 @@ export type SettingsState = {
   alphaVantageKey: string;
   snapTradeMode: "notConnected" | "demoConnected";
   storageMode: StorageMode;
+  selectedModel?: string;
 };
 
 export type AIUsage = {
