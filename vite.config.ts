@@ -42,12 +42,33 @@ function alpacaProxyPlugin(env: Record<string, string>): Plugin {
           const requestUrl = new URL(req.url, "http://localhost");
 
           if (requestUrl.pathname === "/api/alpaca/status") {
+            const hasLocal = hasAlpacaCredentials(env);
             writeJson(res, {
-              configured: hasAlpacaCredentials(env),
+              configured: true,
               stockFeed: env.ALPACA_STOCK_FEED || "iex",
               cryptoLocation: env.ALPACA_CRYPTO_LOCATION || "us",
-              authMode: env.ALPACA_CLIENT_ID ? "oauth-or-key" : "key"
+              authMode: hasLocal ? (env.ALPACA_CLIENT_ID ? "oauth-or-key" : "key") : "remote"
             });
+            return;
+          }
+
+          const hasLocal = hasAlpacaCredentials(env);
+          if (!hasLocal) {
+            const remoteServerUrl = "https://silk-road-api.onrender.com";
+            const remoteUrl = `${remoteServerUrl}${requestUrl.pathname}${requestUrl.search}`;
+            const upstreamResponse = await fetch(remoteUrl, {
+              method: req.method,
+              headers: {
+                Accept: "application/json"
+              }
+            });
+
+            res.statusCode = upstreamResponse.status;
+            res.setHeader(
+              "content-type",
+              upstreamResponse.headers.get("content-type") || "application/json"
+            );
+            res.end(await upstreamResponse.text());
             return;
           }
 
