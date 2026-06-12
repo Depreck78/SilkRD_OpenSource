@@ -573,18 +573,6 @@ export const evidence: EvidenceItem[] = [
       "Services revenue and shareholder returns remain core to the thesis, while hardware cycles still drive near-term volatility."
   },
   {
-    id: "e-aapl-2",
-    symbol: "AAPL",
-    kind: "news",
-    title: "Supply-chain checks point to steady premium demand",
-    source: "GDELT",
-    url: "https://www.gdeltproject.org/",
-    date: "2026-06-08",
-    sentiment: "neutral",
-    summary:
-      "Coverage is mixed: premium device demand appears stable, but replacement cycles remain longer than historical norms."
-  },
-  {
     id: "e-msft-1",
     symbol: "MSFT",
     kind: "filing",
@@ -595,18 +583,6 @@ export const evidence: EvidenceItem[] = [
     sentiment: "positive",
     summary:
       "Revenue durability is strong, but AI infrastructure spending needs continued gross-margin discipline."
-  },
-  {
-    id: "e-msft-2",
-    symbol: "MSFT",
-    kind: "news",
-    title: "Enterprise AI contracts keep Azure demand in focus",
-    source: "GDELT",
-    url: "https://www.gdeltproject.org/",
-    date: "2026-06-07",
-    sentiment: "positive",
-    summary:
-      "Recent coverage emphasizes AI platform demand, with scrutiny on whether enterprise pilots convert into durable usage."
   },
   {
     id: "e-nvda-1",
@@ -643,18 +619,6 @@ export const evidence: EvidenceItem[] = [
     sentiment: "positive",
     summary:
       "Low expense broad-market exposure offsets volatility from concentrated technology positions."
-  },
-  {
-    id: "e-tsla-1",
-    symbol: "TSLA",
-    kind: "news",
-    title: "Coverage remains divided across autonomy, margin, and demand",
-    source: "GDELT",
-    url: "https://www.gdeltproject.org/",
-    date: "2026-06-09",
-    sentiment: "negative",
-    summary:
-      "Narrative strength is high, but pricing, delivery cadence, and margin pressure keep risk elevated."
   },
   {
     id: "e-jpm-1",

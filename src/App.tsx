@@ -2891,18 +2891,6 @@ function createFallbackEvidence(asset: ReturnType<typeof getAsset>): EvidenceIte
       sentiment: "neutral",
       summary:
         "This MVP has not pulled live filings yet, so the production adapter should retrieve the latest 10-K, 10-Q, 8-K, and company facts."
-    },
-    {
-      id: `fallback-${asset.symbol}-news`,
-      symbol: asset.symbol,
-      kind: "news",
-      title: `${asset.sector} news context is required for a current read`,
-      source: "GDELT",
-      url: "https://www.gdeltproject.org/",
-      date: "Latest available",
-      sentiment: asset.changePct >= 0 ? "positive" : "negative",
-      summary:
-        "The AI rating is a demo label until live news ingestion is connected; use this as a placeholder for source-backed research."
     }
   ];
 }
