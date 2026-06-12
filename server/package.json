@@ -1,0 +1,14 @@
+{
+  "name": "silk-road-server",
+  "version": "0.1.0",
+  "description": "Secure API proxy server for Silk Road Research. Holds Alpaca API keys and proxies market data requests from the Electron app.",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node index.mjs",
+    "dev": "node --watch index.mjs"
+  }
+}

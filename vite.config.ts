@@ -15,6 +15,7 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "");
 
   return {
+    base: "./",
     plugins: [react(), alpacaProxyPlugin(env)],
     server: {
       port: 5173
