@@ -191,6 +191,11 @@ function startProxyServer(options = {}) {
       }
 
       if (url.pathname === "/api/ollama/generate" && req.method === "POST") {
+        if (!isLocalRequest(req)) {
+          writeJson(res, { error: "This endpoint is only available from the local machine." }, 403);
+          return;
+        }
+
         const body = await readJsonBody(req);
         const apiBaseUrl = resolveOllamaApiBase(body.baseUrl || process.env.OLLAMA_BASE_URL);
         writeJson(res, await generateOllamaText(apiBaseUrl, body.model, body.prompt));
@@ -206,6 +211,11 @@ function startProxyServer(options = {}) {
       }
 
       if (url.pathname === "/api/tradingview/launch") {
+        if (!isLocalRequest(req)) {
+          writeJson(res, { error: "This endpoint is only available from the local machine." }, 403);
+          return;
+        }
+
         const port = Number(url.searchParams.get("port") || process.env.TRADINGVIEW_CDP_PORT || 9222);
         writeJson(res, await launchTradingViewDesktop(port));
         return;
@@ -219,6 +229,11 @@ function startProxyServer(options = {}) {
       }
 
       if (url.pathname === "/api/telegram/test") {
+        if (!isLocalRequest(req)) {
+          writeJson(res, { error: "This endpoint is only available from the local machine." }, 403);
+          return;
+        }
+
         writeJson(res, await sendTelegramMessage("Silk Road test alert: scanner notifications are wired."));
         return;
       }
@@ -337,6 +352,27 @@ function startProxyServer(options = {}) {
 function writeJson(res, body, status = 200) {
   res.writeHead(status, { "Content-Type": "application/json" });
   res.end(JSON.stringify(body));
+}
+
+function isLocalRequest(req) {
+  const forwardedFor = headerValue(req.headers["x-forwarded-for"]);
+  const address = forwardedFor?.split(",")[0]?.trim() || req.socket.remoteAddress || "";
+  return isLocalAddress(address);
+}
+
+function headerValue(value) {
+  if (Array.isArray(value)) return value[0];
+  return value;
+}
+
+function isLocalAddress(address) {
+  const normalized = address.trim().toLowerCase().replace(/^::ffff:/, "");
+  return (
+    normalized === "localhost" ||
+    normalized === "127.0.0.1" ||
+    normalized === "::1" ||
+    normalized === "0:0:0:0:0:0:0:1"
+  );
 }
 
 async function readOllamaStatus(apiBaseUrl) {

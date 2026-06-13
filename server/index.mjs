@@ -112,6 +112,35 @@ function setCorsHeaders(res) {
   );
 }
 
+function isProtectedSideEffectRequest(pathname, method) {
+  return (
+    (pathname === "/api/ollama/generate" && method === "POST") ||
+    pathname === "/api/tradingview/launch" ||
+    pathname === "/api/telegram/test"
+  );
+}
+
+function isLocalRequest(req) {
+  const forwardedFor = headerValue(req.headers["x-forwarded-for"]);
+  const address = forwardedFor?.split(",")[0]?.trim() || req.socket.remoteAddress || "";
+  return isLocalAddress(address);
+}
+
+function headerValue(value) {
+  if (Array.isArray(value)) return value[0];
+  return value;
+}
+
+function isLocalAddress(address) {
+  const normalized = address.trim().toLowerCase().replace(/^::ffff:/, "");
+  return (
+    normalized === "localhost" ||
+    normalized === "127.0.0.1" ||
+    normalized === "::1" ||
+    normalized === "0:0:0:0:0:0:0:1"
+  );
+}
+
 // ── Server ─────────────────────────────────────────────────────────────────────
 
 const server = http.createServer(async (req, res) => {
@@ -137,6 +166,11 @@ const server = http.createServer(async (req, res) => {
     req.headers["x-forwarded-for"]?.split(",")[0]?.trim() ||
     req.socket.remoteAddress ||
     "unknown";
+
+  if (isProtectedSideEffectRequest(url.pathname, req.method) && !isLocalRequest(req)) {
+    writeJson(res, { error: "This endpoint is only available from the local machine." }, 403);
+    return;
+  }
 
   // Rate limiting
   if (isRateLimited(clientIp)) {

@@ -46,6 +46,11 @@ function ollamaProxyPlugin(env: Record<string, string>): Plugin {
           }
 
           if (requestUrl.pathname === "/api/ollama/generate" && req.method === "POST") {
+            if (!isLocalRequest(req)) {
+              writeJson(res, { error: "This endpoint is only available from the local machine." }, 403);
+              return;
+            }
+
             const body = await readJsonBody<{
               baseUrl?: string;
               model?: string;
@@ -90,6 +95,11 @@ function tradingViewProxyPlugin(env: Record<string, string>): Plugin {
         }
 
         if (requestUrl.pathname === "/api/tradingview/launch") {
+          if (!isLocalRequest(req)) {
+            writeJson(res, { error: "This endpoint is only available from the local machine." }, 403);
+            return;
+          }
+
           writeJson(res, await launchTradingViewDesktop(port));
           return;
         }
@@ -118,6 +128,11 @@ function telegramProxyPlugin(env: Record<string, string>): Plugin {
         }
 
         if (requestUrl.pathname === "/api/telegram/test") {
+          if (!isLocalRequest(req)) {
+            writeJson(res, { error: "This endpoint is only available from the local machine." }, 403);
+            return;
+          }
+
           writeJson(res, await sendTelegramMessage(env, "Silk Road test alert: scanner notifications are wired."));
           return;
         }
@@ -336,6 +351,27 @@ function writeJson(res: { statusCode: number; setHeader: (name: string, value: s
   res.statusCode = status;
   res.setHeader("content-type", "application/json");
   res.end(JSON.stringify(body));
+}
+
+function isLocalRequest(req: { headers: Record<string, string | string[] | undefined>; socket: { remoteAddress?: string } }): boolean {
+  const forwardedFor = headerValue(req.headers["x-forwarded-for"]);
+  const address = forwardedFor?.split(",")[0]?.trim() || req.socket.remoteAddress || "";
+  return isLocalAddress(address);
+}
+
+function headerValue(value: string | string[] | undefined): string | undefined {
+  if (Array.isArray(value)) return value[0];
+  return value;
+}
+
+function isLocalAddress(address: string): boolean {
+  const normalized = address.trim().toLowerCase().replace(/^::ffff:/, "");
+  return (
+    normalized === "localhost" ||
+    normalized === "127.0.0.1" ||
+    normalized === "::1" ||
+    normalized === "0:0:0:0:0:0:0:1"
+  );
 }
 
 async function readOllamaStatus(apiBaseUrl: string) {
