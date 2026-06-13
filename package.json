@@ -1,0 +1,82 @@
+{
+  "name": "silk-road-ai-research",
+  "version": "0.1.0",
+  "description": "AI-native research cockpit for US stocks, ETFs, crypto, and portfolio review.",
+  "license": "AGPL-3.0-only",
+  "author": "Silk Road AI Research contributors",
+  "main": "electron/main.cjs",
+  "type": "module",
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0",
+    "npm": ">=10"
+  },
+  "keywords": [
+    "finance",
+    "research",
+    "portfolio",
+    "alpaca",
+    "react",
+    "vite"
+  ],
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview --host 0.0.0.0",
+    "license:check": "node scripts/check-licenses.mjs",
+    "check": "npm run license:check && npm run build",
+    "electron:dev": "npm run build && electron .",
+    "electron:build": "npm run build && electron-builder --mac --x64 --arm64"
+  },
+  "dependencies": {
+    "lightweight-charts": "^5.0.9",
+    "lucide-react": "^0.562.0",
+    "react": "^19.2.1",
+    "react-dom": "^19.2.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.7",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^5.1.1",
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.0",
+    "typescript": "^5.9.3",
+    "vite": "^7.2.7"
+  },
+  "build": {
+    "appId": "com.silkroad.research",
+    "productName": "Silk Road Research",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "build/**/*"
+    ],
+    "mac": {
+      "category": "public.app-category.finance",
+      "icon": "build/icon.icns",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": ["x64", "arm64"]
+        }
+      ]
+    },
+    "dmg": {
+      "title": "Silk Road Research",
+      "contents": [
+        {
+          "x": 130,
+          "y": 220
+        },
+        {
+          "x": 410,
+          "y": 220,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ]
+    }
+  }
+}
