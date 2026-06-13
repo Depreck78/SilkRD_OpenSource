@@ -1,4 +1,6 @@
 import {
+  Activity,
+  AlarmClock,
   BarChart3,
   Bell,
   Bot,
@@ -9,6 +11,9 @@ import {
   ChevronDown,
   Cloud,
   Command,
+  Code2,
+  Copy,
+  ExternalLink,
   FileText,
   Folder,
   FolderOpen,
@@ -22,18 +27,24 @@ import {
   Mic,
   Newspaper,
   PanelLeftClose,
+  PanelLeftOpen,
   PieChart,
   PlugZap,
   Plus,
+  Play,
   RadioTower,
   RefreshCw,
   Search,
-  Settings2,
+  Send,
+  Settings,
   Shield,
   ShieldAlert,
   SlidersHorizontal,
   Sparkles,
   Star,
+  Smartphone,
+  TimerReset,
+  TrendingUp,
   Upload,
   X
 } from "lucide-react";
@@ -47,6 +58,7 @@ import {
 import { assets, defaultHoldings, defaultTrades, evidence, getAsset } from "./data/sampleData";
 import { loadAlpacaBars, loadAlpacaNews } from "./lib/alpacaData";
 import { portfolioNarrative, researchSummary } from "./lib/ai";
+import { generateOllamaText, loadOllamaStatus } from "./lib/ollama";
 import {
   initialUniverseProviderState,
   loadAlpacaCryptoAssets,
@@ -80,16 +92,30 @@ import {
   type ResearchPaperMetadata,
   type ResearchPaperStrategy
 } from "./lib/researchPapers";
+import {
+  launchTradingView,
+  loadTelegramStatus,
+  loadTradingViewStatus,
+  sendTelegramTestAlert
+} from "./lib/tradingView";
 import type {
   AIProvider,
   AIUsage,
   Asset,
+  ByoKeyProvider,
   ChartRange,
   EvidenceItem,
   Holding,
   OHLCVBar,
+  OllamaModel,
+  OllamaStatus,
+  PremarketScan,
   SettingsState,
   Trade,
+  TelegramStatus,
+  TradingViewStatus,
+  TradingViewTimeframe,
+  TrendJoinScan,
   View
 } from "./types";
 
@@ -100,7 +126,11 @@ const defaultSettings: SettingsState = {
   alphaVantageKey: "",
   snapTradeMode: "notConnected",
   storageMode: "hybrid",
-  selectedModel: "Gemini 3.5 Flash (High)"
+  selectedModel: "Gemini 3.5 Flash (High)",
+  cloudModel: "Gemini 3.5 Flash (High)",
+  byoProvider: "openai",
+  byoModel: "gpt-4o",
+  byoConnectedProviders: {}
 };
 
 const defaultUsage: AIUsage = {
@@ -125,6 +155,8 @@ const defaultSavedAssetKeys = Array.from(
 const chartRanges: ChartRange[] = ["1M", "3M", "6M", "1Y", "2Y", "ALL"];
 type AssetListMode = "trending" | "saved";
 type ResearchFolderStatus = "checking" | "idle" | "ready" | "permission-needed" | "unsupported" | "error";
+type ScannerTab = "premarket" | "trendJoin" | "backtests" | "automation" | "alerts";
+type IndicatorPreset = "momentum" | "breakout" | "meanReversion";
 
 function useLocalStorage<T>(key: string, initialValue: T) {
   const [value, setValue] = useState<T>(() => {
@@ -212,6 +244,11 @@ function StockChart({ bars }: { bars: OHLCVBar[] }) {
 
 function App() {
   const [activeView, setActiveView] = useState<View>("research");
+  const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useLocalStorage<boolean>(
+    "silk-road-sidebar-collapsed",
+    false
+  );
   const [activeSettingsTab, setActiveSettingsTab] = useState<"ai" | "brokers" | "data" | "privacy">("ai");
   const [portfolioTab, setPortfolioTab] = useState<"ai" | "activity">("ai");
   const [showAddHoldingForm, setShowAddHoldingForm] = useState(false);
@@ -257,6 +294,38 @@ function App() {
   const [isSavingPaper, setIsSavingPaper] = useState(false);
   const [paperMessage, setPaperMessage] = useState("");
   const [paperError, setPaperError] = useState("");
+  const [scannerTab, setScannerTab] = useState<ScannerTab>("premarket");
+  const [premarketScan, setPremarketScan] = useLocalStorage<PremarketScan>(
+    "silk-road-premarket-scan",
+    createPremarketScan(assets, evidence)
+  );
+  const [trendJoinScan, setTrendJoinScan] = useLocalStorage<TrendJoinScan>(
+    "silk-road-tjl-scan",
+    createTrendJoinScan(["NVDA", "AVGO", "TSLA"], assets)
+  );
+  const [trendJoinWatchlist, setTrendJoinWatchlist] = useLocalStorage<string[]>(
+    "silk-road-tjl-watchlist",
+    ["NVDA", "AVGO", "TSLA"]
+  );
+  const [tradingViewStatus, setTradingViewStatus] = useState<TradingViewStatus | null>(null);
+  const [tradingViewMessage, setTradingViewMessage] = useState("");
+  const [isTradingViewBusy, setIsTradingViewBusy] = useState(false);
+  const [tradingViewPort, setTradingViewPort] = useLocalStorage<number>("silk-road-tv-port", 9222);
+  const [tradingViewSymbol, setTradingViewSymbol] = useState(selectedSymbol);
+  const [tradingViewTimeframe, setTradingViewTimeframe] = useState<TradingViewTimeframe>("5");
+  const [indicatorPreset, setIndicatorPreset] = useState<IndicatorPreset>("momentum");
+  const [ollamaStatus, setOllamaStatus] = useState<OllamaStatus | null>(null);
+  const [ollamaMessage, setOllamaMessage] = useState("");
+  const [isOllamaLoading, setIsOllamaLoading] = useState(false);
+  const [byoKeyDrafts, setByoKeyDrafts] = useState<Record<ByoKeyProvider, string>>({
+    openai: "",
+    anthropic: "",
+    gemini: "",
+    opencode: ""
+  });
+  const [byoConnectionMessage, setByoConnectionMessage] = useState("");
+  const [telegramStatus, setTelegramStatus] = useState<TelegramStatus | null>(null);
+  const [telegramMessage, setTelegramMessage] = useState("");
   const searchRef = useRef<HTMLDivElement | null>(null);
   const [isLibraryOpen, setIsLibraryOpen] = useState(false);
 
@@ -373,6 +442,9 @@ function App() {
   const manualAssetOptions = universeAssets
     .filter((asset) => asset.dataStatus !== "catalog" && asset.price > 0)
     .slice(0, 120);
+  const ollamaModels = ollamaStatus?.models ?? [];
+  const safePremarketScan = normalizePremarketScan(premarketScan, universeAssets, allEvidence);
+  const safeTrendJoinScan = normalizeTrendJoinScan(trendJoinScan, trendJoinWatchlist, universeAssets);
 
   useEffect(() => {
     if (!snapshotTargets.length) return undefined;
@@ -407,6 +479,19 @@ function App() {
       document.removeEventListener("focusin", closeSearchIfOutside);
     };
   }, []);
+
+  useEffect(() => {
+    setTradingViewSymbol(selectedSymbol);
+  }, [selectedSymbol]);
+
+  useEffect(() => {
+    void refreshTradingViewStatus();
+    void refreshTelegramStatus();
+  }, [tradingViewPort]);
+
+  useEffect(() => {
+    void refreshOllamaModels(settings.localModelUrl);
+  }, [settings.localModelUrl]);
 
   useEffect(() => {
     let cancelled = false;
@@ -564,6 +649,41 @@ function App() {
     setAttachedResearchAssetKeys((current) => current.filter((savedKey) => savedKey !== key));
   }
 
+  function selectAiProvider(provider: AIProvider) {
+    if (provider === "freeCloud") {
+      const cloudModel = settings.cloudModel || "Gemini 3.5 Flash (High)";
+      setSettings({
+        ...settings,
+        aiProvider: "freeCloud",
+        cloudModel,
+        selectedModel: cloudModel
+      });
+      return;
+    }
+
+    if (provider === "ollama") {
+      const localModel = settings.selectedModel && !isCloudDefaultModel(settings.selectedModel)
+        ? settings.selectedModel
+        : ollamaModels[0]?.name;
+      setSettings({
+        ...settings,
+        aiProvider: "ollama",
+        selectedModel: localModel || settings.selectedModel
+      });
+      return;
+    }
+
+    const byoProvider = settings.byoProvider || "openai";
+    const byoModel = settings.byoModel || byoProviderMeta(byoProvider).defaultModel;
+    setSettings({
+      ...settings,
+      aiProvider: "byoKey",
+      byoProvider,
+      byoModel,
+      selectedModel: byoModel
+    });
+  }
+
   function updatePaperIdea(value: string) {
     setPaperIdea(value);
 
@@ -578,6 +698,207 @@ function App() {
       });
       return next;
     });
+  }
+
+  async function refreshTradingViewStatus() {
+    setIsTradingViewBusy(true);
+    try {
+      const status = await loadTradingViewStatus(tradingViewPort);
+      setTradingViewStatus(status);
+      setTradingViewMessage(status.message);
+    } catch {
+      setTradingViewMessage("Could not reach the local TradingView bridge endpoint.");
+    } finally {
+      setIsTradingViewBusy(false);
+    }
+  }
+
+  async function refreshOllamaModels(baseUrl = settings.localModelUrl) {
+    setIsOllamaLoading(true);
+    try {
+      const status = await loadOllamaStatus(baseUrl);
+      setOllamaStatus(status);
+      setOllamaMessage(status.message);
+
+      const firstModel = status.models[0]?.name;
+      if (
+        status.available &&
+        firstModel &&
+        settings.aiProvider === "freeCloud" &&
+        isCloudDefaultModel(settings.selectedModel)
+      ) {
+        setSettings({
+          ...settings,
+          aiProvider: "ollama",
+          selectedModel: firstModel
+        });
+      }
+    } catch {
+      setOllamaMessage("Could not check the local Ollama endpoint.");
+    } finally {
+      setIsOllamaLoading(false);
+    }
+  }
+
+  async function createLocalModelResearchNote(): Promise<string> {
+    if (settings.aiProvider !== "ollama" || !settings.selectedModel || !ollamaModels.length) {
+      return "";
+    }
+
+    const activeModel = ollamaModels.find((model) => model.name === settings.selectedModel)?.name;
+    if (!activeModel) return "";
+
+    try {
+      setPaperMessage(`Asking ${activeModel} for local research context...`);
+      const result = await generateOllamaText({
+        baseUrl: settings.localModelUrl,
+        model: activeModel,
+        prompt: buildOllamaResearchPrompt({
+          asset: selectedAsset,
+          idea: paperIdea,
+          evidenceItems: selectedEvidence,
+          research
+        })
+      });
+
+      return result.text;
+    } catch {
+      setPaperMessage("Local Ollama model was unavailable; using the standard research template.");
+      return "";
+    }
+  }
+
+  async function launchTradingViewBridge() {
+    setIsTradingViewBusy(true);
+    try {
+      const result = await launchTradingView(tradingViewPort);
+      setTradingViewMessage(result.message);
+      window.setTimeout(() => {
+        void refreshTradingViewStatus();
+      }, 1600);
+    } catch {
+      setTradingViewMessage("Could not request TradingView launch. Run the launch command manually.");
+    } finally {
+      setIsTradingViewBusy(false);
+    }
+  }
+
+  async function refreshTelegramStatus() {
+    try {
+      const status = await loadTelegramStatus();
+      setTelegramStatus(status);
+      setTelegramMessage(status.message);
+    } catch {
+      setTelegramMessage("Telegram status endpoint is unavailable.");
+    }
+  }
+
+  async function testTelegramAlert() {
+    try {
+      const status = await sendTelegramTestAlert();
+      setTelegramStatus(status);
+      setTelegramMessage(status.message);
+    } catch {
+      setTelegramMessage("Telegram test alert could not be sent.");
+    }
+  }
+
+  function runPremarketScanner() {
+    const scan = createPremarketScan(universeAssets, allEvidence);
+    setPremarketScan(scan);
+    setScannerTab("premarket");
+    recordAiRun();
+  }
+
+  function runTrendJoinScanner() {
+    const scan = createTrendJoinScan(trendJoinWatchlist, universeAssets);
+    setTrendJoinScan(scan);
+    setScannerTab("trendJoin");
+    recordAiRun();
+  }
+
+  function addTrendJoinSymbol(symbol: string) {
+    const normalized = symbol.toUpperCase();
+    const asset = universeAssets.find((candidate) => candidate.symbol === normalized);
+    if (!asset || asset.dataStatus === "catalog") return;
+
+    setTrendJoinWatchlist((current) => (current.includes(asset.symbol) ? current : [...current, asset.symbol]));
+  }
+
+  function removeTrendJoinSymbol(symbol: string) {
+    setTrendJoinWatchlist((current) =>
+      current.length <= 1 ? current : current.filter((candidate) => candidate !== symbol)
+    );
+  }
+
+  function exportScannerJson(kind: "premarket" | "trendJoin") {
+    const payload = kind === "premarket" ? premarketExportPayload(safePremarketScan) : trendJoinExportPayload(safeTrendJoinScan);
+    const fileName =
+      kind === "premarket"
+        ? `premarket_gappers_${dateStamp(safePremarketScan.scannedAt)}.json`
+        : `tjl_watchlist_${dateStamp(safeTrendJoinScan.scannedAt)}_${timeStampEt(safeTrendJoinScan.scannedAt)}.json`;
+    downloadJson(fileName, payload);
+  }
+
+  function copyCommand(value: string) {
+    void navigator.clipboard.writeText(value);
+    setTradingViewMessage("Command copied to clipboard.");
+  }
+
+  function updateByoKeyDraft(provider: ByoKeyProvider, value: string) {
+    setByoKeyDrafts((current) => ({
+      ...current,
+      [provider]: value
+    }));
+  }
+
+  function connectByoProvider(provider: ByoKeyProvider) {
+    const key = byoKeyDrafts[provider].trim();
+    const providerMeta = byoProviderMeta(provider);
+    const model = settings.byoProvider === provider ? settings.byoModel || providerMeta.defaultModel : providerMeta.defaultModel;
+
+    if (!key) {
+      setByoConnectionMessage(`Paste a ${providerMeta.label} API key before connecting.`);
+      return;
+    }
+
+    const label = maskApiKey(key);
+    setSettings({
+      ...settings,
+      aiProvider: "byoKey",
+      byoProvider: provider,
+      byoModel: model,
+      byoKeyLabel: `${providerMeta.label} ${label}`,
+      selectedModel: model,
+      byoConnectedProviders: {
+        ...(settings.byoConnectedProviders ?? {}),
+        [provider]: {
+          label,
+          connectedAt: new Date().toISOString()
+        }
+      }
+    });
+    updateByoKeyDraft(provider, "");
+    setByoConnectionMessage(`${providerMeta.label} key connected. Raw key was not stored in browser settings.`);
+  }
+
+  function disconnectByoProvider(provider: ByoKeyProvider) {
+    const nextConnections = { ...(settings.byoConnectedProviders ?? {}) };
+    delete nextConnections[provider];
+
+    setSettings({
+      ...settings,
+      byoConnectedProviders: nextConnections,
+      byoKeyLabel:
+        settings.byoProvider === provider
+          ? ""
+          : settings.byoKeyLabel,
+      aiProvider:
+        settings.aiProvider === "byoKey" && settings.byoProvider === provider
+          ? "freeCloud"
+          : settings.aiProvider
+    });
+    setByoConnectionMessage(`${byoProviderMeta(provider).label} key disconnected.`);
   }
 
   async function syncResearchLibrary(directory = researchDirectory) {
@@ -639,7 +960,7 @@ function App() {
     }
   }
 
-  function createResearchPaperDraft(): ResearchPaperArtifact {
+  function createResearchPaperDraft(localModelNote = ""): ResearchPaperArtifact {
     const mentionedAssets = findMentionedAssets(paperIdea, universeAssets);
     const researchAssets = uniqueAssets(
       attachedResearchAssets.length || mentionedAssets.length
@@ -657,6 +978,9 @@ function App() {
       .join(", ");
     const guidedIdea = [
       paperIdea.trim(),
+      localModelNote
+        ? `Local Ollama model note from ${settings.selectedModel}: ${localModelNote}`
+        : "",
       `Attached assets for this research: ${attachedSummary}.`
     ]
       .filter(Boolean)
@@ -682,7 +1006,8 @@ function App() {
 
   async function generateAndSaveResearchPaper() {
     updatePaperIdea(paperIdea);
-    const artifact = createResearchPaperDraft();
+    const localModelNote = await createLocalModelResearchNote();
+    const artifact = createResearchPaperDraft(localModelNote);
     await saveResearchPaperArtifact(artifact);
   }
 
@@ -751,42 +1076,166 @@ function App() {
     }
   }
 
+  function navigateToView(view: View) {
+    setActiveView(view);
+    setIsMobileNavOpen(false);
+  }
+
   return (
-    <div className="app-shell">
-      <aside className="side-rail">
-        <div className="brand-block">
-          <div className="brand-mark" aria-label="Silk Road Research">
-            <span>SR</span>
-          </div>
-          <div className="brand-copy">
-            <strong>Silk Road</strong>
-            <small>AI market terminal</small>
-          </div>
-          <button className="sidebar-collapse" title="Collapse navigation">
-            <PanelLeftClose size={15} />
-          </button>
+    <div
+      className={[
+        "app-shell",
+        isSidebarCollapsed ? "sidebar-collapsed" : "",
+        isMobileNavOpen ? "mobile-nav-open" : ""
+      ].filter(Boolean).join(" ")}
+    >
+      <div className="brand-block">
+        <button
+          aria-expanded={!isSidebarCollapsed}
+          className="sidebar-collapse"
+          title={isSidebarCollapsed ? "Expand navigation" : "Collapse navigation"}
+          onClick={() => setIsSidebarCollapsed((collapsed) => !collapsed)}
+        >
+          {isSidebarCollapsed ? <PanelLeftOpen size={21} /> : <PanelLeftClose size={21} />}
+        </button>
+      </div>
+
+      <header className={activeView === "research" ? "terminal-topbar research-topbar" : "terminal-topbar page-topbar"}>
+        <div className="traffic-light-spacer" aria-hidden="true" />
+
+        <button
+          type="button"
+          className="mobile-nav-toggle"
+          aria-expanded={isMobileNavOpen}
+          aria-label={isMobileNavOpen ? "Close navigation" : "Open navigation"}
+          onClick={() => setIsMobileNavOpen((open) => !open)}
+        >
+          {isMobileNavOpen ? <PanelLeftClose size={20} /> : <PanelLeftOpen size={20} />}
+        </button>
+
+        <div className="topbar-logo" aria-label="Silk Road Research">
+          <img src="/srd_logo.png" alt="Silk Road Research" />
         </div>
 
+        {activeView === "research" ? (
+          <div className="global-search-wrap" ref={searchRef}>
+            <label className="global-search">
+              <Search size={19} />
+              <input
+                value={query}
+                onChange={(event) => {
+                  setQuery(event.target.value);
+                  setIsSearchOpen(true);
+                }}
+                onFocus={() => {
+                  setActiveView(searchResultTargetView);
+                  setIsSearchOpen(true);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && searchResults[0]) {
+                    setSelectedSymbol(searchResults[0].symbol);
+                    setActiveView(searchResultTargetView);
+                    setIsSearchOpen(false);
+                  }
+
+                  if (event.key === "Escape") {
+                    setIsSearchOpen(false);
+                    event.currentTarget.blur();
+                  }
+                }}
+                placeholder="Search ticker/code or asset name"
+              />
+              <kbd>
+                <Command size={12} />
+                F
+              </kbd>
+            </label>
+
+            {isSearchOpen && query.trim() && (
+              <div className="search-popover">
+                {globalSearchResults.map((asset) => (
+                  <button
+                    key={`${asset.type}-${asset.symbol}-global`}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                      setSelectedSymbol(asset.symbol);
+                      setActiveView(searchResultTargetView);
+                      setIsSearchOpen(false);
+                    }}
+                  >
+                    <span className={`asset-token ${asset.type.toLowerCase()}`}>
+                      {asset.symbol.slice(0, 2)}
+                    </span>
+                    <span>
+                      <strong>{asset.symbol}</strong>
+                      <small>{asset.name}</small>
+                    </span>
+                    <em>{asset.type}</em>
+                  </button>
+                ))}
+                {!globalSearchResults.length && (
+                  <div className="search-empty">No matches found</div>
+                )}
+              </div>
+            )}
+          </div>
+        ) : null}
+
+        <div className="topbar-actions">
+          <button className="square-action quota-action" title="Free cloud AI quota">
+            <Brain size={17} />
+            <span>{usage.freeCloudUsedToday}/{usage.freeCloudDailyLimit}</span>
+          </button>
+          <button className="square-action" title="Notifications">
+            <Bell size={18} />
+          </button>
+          {activeView === "aiResearch" ? (
+            <button className="primary-action" onClick={() => setIsLibraryOpen(true)}>
+              <Library size={17} />
+              <span>Library ({researchPapers.length})</span>
+            </button>
+          ) : activeView === "tradingView" ? (
+            <button className="primary-action" onClick={() => void refreshTradingViewStatus()}>
+              <RefreshCw size={17} />
+              <span>Refresh</span>
+            </button>
+          ) : (
+            <button className="primary-action" onClick={recordAiRun}>
+              <span>AI Scan</span>
+              <Sparkles size={17} />
+            </button>
+          )}
+        </div>
+      </header>
+
+      <button
+        type="button"
+        aria-label="Close navigation"
+        className={isMobileNavOpen ? "mobile-nav-backdrop visible" : "mobile-nav-backdrop"}
+        onClick={() => setIsMobileNavOpen(false)}
+      />
+
+      <aside className="side-rail">
         <nav className="terminal-nav" aria-label="Main navigation">
           <div className="nav-section">
             <p>Analysis</p>
             <SidebarButton
               active={activeView === "research"}
-              icon={<LayoutDashboard size={18} />}
+              icon={<LayoutDashboard size={21} />}
               label="Dashboard"
-              onClick={() => setActiveView("research")}
+              onClick={() => navigateToView("research")}
             />
             <SidebarButton
               active={activeView === "news"}
-              icon={<RadioTower size={18} />}
+              icon={<RadioTower size={21} />}
               label="News"
-              onClick={() => setActiveView("news")}
+              onClick={() => navigateToView("news")}
             />
             <SidebarButton
               active={activeView === "aiResearch"}
-              icon={<Bot size={18} />}
+              icon={<Bot size={21} />}
               label="AI Research"
-              onClick={() => setActiveView("aiResearch")}
+              onClick={() => navigateToView("aiResearch")}
             />
           </div>
 
@@ -794,15 +1243,27 @@ function App() {
             <p>Trading</p>
             <SidebarButton
               active={activeView === "portfolio"}
-              icon={<PieChart size={18} />}
+              icon={<PieChart size={21} />}
               label="My Portfolio"
-              onClick={() => setActiveView("portfolio")}
+              onClick={() => navigateToView("portfolio")}
             />
             <SidebarButton
               active={activeView === "trading"}
-              icon={<LineChart size={18} />}
+              icon={<LineChart size={21} />}
               label="Trading Desk"
-              onClick={() => setActiveView("trading")}
+              onClick={() => navigateToView("trading")}
+            />
+            <SidebarButton
+              active={activeView === "scanners"}
+              icon={<Activity size={21} />}
+              label="Scanners"
+              onClick={() => navigateToView("scanners")}
+            />
+            <SidebarButton
+              active={activeView === "tradingView"}
+              icon={<BarChart3 size={21} />}
+              label="TradingView"
+              onClick={() => navigateToView("tradingView")}
             />
           </div>
 
@@ -810,15 +1271,15 @@ function App() {
             <p>System</p>
             <SidebarButton
               active={activeView === "settings"}
-              icon={<Settings2 size={18} />}
+              icon={<Settings size={21} />}
               label="Settings"
-              onClick={() => setActiveView("settings")}
+              onClick={() => navigateToView("settings")}
             />
           </div>
         </nav>
 
         <div className="rail-status">
-          <ShieldAlert size={18} />
+          <ShieldAlert size={21} />
           <span>
             <strong>Research only</strong>
             <small>{providerSummary(providerState)}</small>
@@ -827,103 +1288,6 @@ function App() {
       </aside>
 
       <main className="workspace">
-        {activeView === "research" && (
-          <header className="terminal-topbar">
-            <div className="topbar-title">
-              <p className="eyebrow">Market universe</p>
-              <strong>Search US stocks, ETFs, and crypto</strong>
-            </div>
-
-            <div className="global-search-wrap" ref={searchRef}>
-              <label className="global-search">
-                <Search size={19} />
-                <input
-                  value={query}
-                  onChange={(event) => {
-                    setQuery(event.target.value);
-                    setIsSearchOpen(true);
-                  }}
-                  onFocus={() => {
-                    setActiveView(searchResultTargetView);
-                    setIsSearchOpen(true);
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" && searchResults[0]) {
-                      setSelectedSymbol(searchResults[0].symbol);
-                      setActiveView(searchResultTargetView);
-                      setIsSearchOpen(false);
-                    }
-
-                    if (event.key === "Escape") {
-                      setIsSearchOpen(false);
-                      event.currentTarget.blur();
-                    }
-                  }}
-                  placeholder="Search ticker/code or asset name"
-                />
-                <kbd>
-                  <Command size={12} />
-                  F
-                </kbd>
-              </label>
-
-              {isSearchOpen && query.trim() && (
-                <div className="search-popover">
-                  {globalSearchResults.map((asset) => (
-                    <button
-                      key={`${asset.type}-${asset.symbol}-global`}
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={() => {
-                        setSelectedSymbol(asset.symbol);
-                        setActiveView(searchResultTargetView);
-                        setIsSearchOpen(false);
-                      }}
-                    >
-                      <span className={`asset-token ${asset.type.toLowerCase()}`}>
-                        {asset.symbol.slice(0, 2)}
-                      </span>
-                      <span>
-                        <strong>{asset.symbol}</strong>
-                        <small>{asset.name}</small>
-                      </span>
-                      <em>{asset.type}</em>
-                    </button>
-                  ))}
-                  {!globalSearchResults.length && (
-                    <div className="search-empty">No matches found</div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            <button className="square-action quota-action" title="Free cloud AI quota">
-              <Brain size={17} />
-              <span>{usage.freeCloudUsedToday}/{usage.freeCloudDailyLimit}</span>
-            </button>
-            <button className="square-action" title="Notifications">
-              <Bell size={18} />
-            </button>
-            <button className="primary-action" onClick={recordAiRun}>
-              <span>AI Scan</span>
-              <Sparkles size={17} />
-            </button>
-          </header>
-        )}
-
-        {activeView === "aiResearch" && (
-          <header className="terminal-topbar simplified">
-            <div className="topbar-right" style={{ display: "flex", gap: "10px", marginLeft: "auto" }}>
-              <button className="square-action" title="Notifications">
-                <Bell size={18} />
-              </button>
-              <button className="primary-action" onClick={() => setIsLibraryOpen(true)}>
-                <Library size={17} />
-                <span>Library ({researchPapers.length})</span>
-              </button>
-            </div>
-          </header>
-        )}
-
         <div className="view-banner">
           <div>
             <p className="eyebrow">Silk Road Research</p>
@@ -1075,7 +1439,7 @@ function App() {
                   <Search size={17} />
                 </button>
                 <button className="toolbar-icon" title="Chart controls">
-                  <Settings2 size={17} />
+                  <Settings size={17} />
                 </button>
               </div>
 
@@ -1208,6 +1572,7 @@ function App() {
             settings={settings}
             onSettingsChange={setSettings}
             onOpenLibrary={() => setIsLibraryOpen(true)}
+            ollamaModels={ollamaModels}
           />
         )}
 
@@ -1523,40 +1888,48 @@ function App() {
                       <h2>Inference routing</h2>
                     </div>
                   </div>
-                  <SegmentedControl
-                    value={settings.aiProvider}
-                    onChange={(value) => setSettings({ ...settings, aiProvider: value })}
-                    options={[
-                      { value: "freeCloud", label: "Free cloud", icon: <Cloud size={16} /> },
+	                  <SegmentedControl
+	                    value={settings.aiProvider}
+	                    onChange={selectAiProvider}
+	                    options={[
+	                      { value: "freeCloud", label: "Free cloud", icon: <Cloud size={16} /> },
                       { value: "ollama", label: "Ollama", icon: <HardDrive size={16} /> },
-                      { value: "byoKey", label: "BYO key", icon: <KeyRound size={16} /> }
-                    ]}
-                  />
-                  <div className="settings-form-group">
-                    <label>Ollama endpoint</label>
-                    <input
-                      type="text"
-                      className="settings-input"
-                      value={settings.localModelUrl}
-                      onChange={(event) => setSettings({ ...settings, localModelUrl: event.target.value })}
-                    />
-                  </div>
-                  <div className="settings-form-group">
-                    <label>BYO key label</label>
-                    <input
-                      type="text"
-                      className="settings-input"
-                      value={settings.byoKeyLabel}
-                      onChange={(event) => setSettings({ ...settings, byoKeyLabel: event.target.value })}
-                      placeholder="OpenAI-compatible key stored later"
-                    />
-                  </div>
-                  <div className="quota-large">
-                    <span style={{ width: `${quotaPct}%` }} />
-                  </div>
-                  <p className="muted">Last AI run: {usage.lastRunAt}</p>
-                </section>
-              )}
+	                      { value: "byoKey", label: "BYO key", icon: <KeyRound size={16} /> }
+	                    ]}
+	                  />
+	                  {settings.aiProvider === "freeCloud" && (
+	                    <CloudProviderSettings
+	                      settings={settings}
+	                      onSettingsChange={setSettings}
+	                      quotaPct={quotaPct}
+	                      usage={usage}
+	                      onRecordAiRun={recordAiRun}
+	                    />
+	                  )}
+	                  {settings.aiProvider === "ollama" && (
+	                    <OllamaProviderSettings
+	                      settings={settings}
+	                      onSettingsChange={setSettings}
+	                      isOllamaLoading={isOllamaLoading}
+	                      ollamaMessage={ollamaMessage}
+	                      ollamaModels={ollamaModels}
+	                      ollamaStatus={ollamaStatus}
+	                      onRefresh={() => void refreshOllamaModels()}
+	                    />
+	                  )}
+	                  {settings.aiProvider === "byoKey" && (
+	                    <ByoKeyProviderSettings
+	                      connectionMessage={byoConnectionMessage}
+	                      drafts={byoKeyDrafts}
+	                      onConnect={connectByoProvider}
+	                      onDisconnect={disconnectByoProvider}
+	                      onDraftChange={updateByoKeyDraft}
+	                      onSettingsChange={setSettings}
+	                      settings={settings}
+	                    />
+	                  )}
+	                </section>
+	              )}
 
               {activeSettingsTab === "brokers" && (
                 <section className="panel settings-panel">
@@ -1646,6 +2019,57 @@ function App() {
             setHoldings={setHoldings}
             setTrades={setTrades}
             onOpenModal={(b) => setShowBrokerModal(b)}
+          />
+        )}
+
+        {activeView === "scanners" && (
+          <ScannersPage
+            activeTab={scannerTab}
+            onTabChange={setScannerTab}
+            premarketScan={safePremarketScan}
+            trendJoinScan={safeTrendJoinScan}
+            trendJoinWatchlist={trendJoinWatchlist}
+            universeAssets={universeAssets}
+            selectedAsset={selectedAsset}
+            telegramStatus={telegramStatus}
+            telegramMessage={telegramMessage}
+            onAddTrendJoinSymbol={addTrendJoinSymbol}
+            onExportScannerJson={exportScannerJson}
+            onOpenTradingView={() => setActiveView("tradingView")}
+            onRemoveTrendJoinSymbol={removeTrendJoinSymbol}
+            onRunPremarketScanner={runPremarketScanner}
+            onRunTrendJoinScanner={runTrendJoinScanner}
+            onSelectSymbol={(symbol) => {
+              setSelectedSymbol(symbol);
+              setTradingViewSymbol(symbol);
+            }}
+            onTestTelegramAlert={() => void testTelegramAlert()}
+          />
+        )}
+
+        {activeView === "tradingView" && (
+          <TradingViewPage
+            indicatorPreset={indicatorPreset}
+            isBusy={isTradingViewBusy}
+            onCopyCommand={copyCommand}
+            onLaunch={launchTradingViewBridge}
+            onOpenScanners={() => setActiveView("scanners")}
+            onPortChange={setTradingViewPort}
+            onRefresh={() => void refreshTradingViewStatus()}
+            onSelectSilkRoadAsset={(symbol) => {
+              setSelectedSymbol(symbol);
+              setTradingViewSymbol(symbol);
+            }}
+            onSetIndicatorPreset={setIndicatorPreset}
+            onSetSymbol={setTradingViewSymbol}
+            onSetTimeframe={setTradingViewTimeframe}
+            port={tradingViewPort}
+            selectedAsset={selectedAsset}
+            status={tradingViewStatus}
+            statusMessage={tradingViewMessage}
+            symbol={tradingViewSymbol}
+            timeframe={tradingViewTimeframe}
+            universeAssets={universeAssets}
           />
         )}
 
@@ -2149,7 +2573,8 @@ function AiResearchPage({
   papers,
   settings,
   onSettingsChange,
-  onOpenLibrary
+  onOpenLibrary,
+  ollamaModels
 }: {
   activePaperHtml: string;
   activePaperId: string | null;
@@ -2175,6 +2600,7 @@ function AiResearchPage({
   settings: SettingsState;
   onSettingsChange: (settings: SettingsState) => void;
   onOpenLibrary: () => void;
+  ollamaModels: OllamaModel[];
 }) {
   const [assetQuery, setAssetQuery] = useState("");
   const [activeDropdown, setActiveDropdown] = useState<"folder" | "plus" | "model" | "strategy" | "storage" | null>(null);
@@ -2244,6 +2670,7 @@ function AiResearchPage({
     { value: "risk-review", label: "Risk", icon: <ShieldAlert size={15} /> },
     { value: "pair-hedge", label: "Hedge", icon: <LineChart size={15} /> }
   ];
+  const modelOptions = buildModelOptions(settings, ollamaModels);
 
   if (!folderReady) {
     return (
@@ -2426,43 +2853,44 @@ function AiResearchPage({
               {/* Model Dropdown */}
               <div className="dropdown-container">
                 <button
-                  className="custom-dropdown-trigger"
+                  className="custom-dropdown-trigger model-trigger"
                   onClick={(e) => {
                     e.stopPropagation();
                     setActiveDropdown(activeDropdown === "model" ? null : "model");
                   }}
                 >
-                  <span>{settings.selectedModel || "Gemini 3.5 Flash (High)"}</span>
+                  <span className="model-trigger-label" title={settings.selectedModel || "Gemini 3.5 Flash (High)"}>
+                    {(() => {
+                      const name = settings.selectedModel || "Gemini 3.5 Flash (High)";
+                      return name.length > 25 ? name.slice(0, 22) + "..." : name;
+                    })()}
+                  </span>
+                  <span className={`model-badge ${settings.aiProvider === "freeCloud" ? "cloud" : settings.aiProvider === "ollama" ? "local" : "byok"}`}>
+                    {settings.aiProvider === "freeCloud" ? "Cloud" : settings.aiProvider === "ollama" ? "Local" : "BYOK"}
+                  </span>
                   <ChevronDown size={14} className={activeDropdown === "model" ? "rotate" : ""} />
                 </button>
                 {activeDropdown === "model" && (
-                  <div className="dropdown-menu">
-                    {[
-                      "Gemini 3.5 Flash (High)",
-                      "Gemini 3.5 Flash",
-                      "Gemini 3.5 Pro",
-                      "Ollama (Local)",
-                      "GPT-4o"
-                    ].map((model) => (
+                  <div className="dropdown-menu model-dropdown-menu">
+                    {modelOptions.map((model) => (
                       <button
-                        key={model}
-                        className={(settings.selectedModel || "Gemini 3.5 Flash (High)") === model ? "menu-item active" : "menu-item"}
+                        key={`${model.provider}-${model.label}`}
+                        className={(settings.selectedModel || "Gemini 3.5 Flash (High)") === model.label ? "menu-item active" : "menu-item"}
                         onClick={() => {
-                          let provider: AIProvider = "freeCloud";
-                          if (model === "Ollama (Local)") {
-                            provider = "ollama";
-                          } else if (model === "GPT-4o") {
-                            provider = "byoKey";
-                          }
                           onSettingsChange({
                             ...settings,
-                            selectedModel: model,
-                            aiProvider: provider
+                            selectedModel: model.label,
+                            aiProvider: model.provider
                           });
                           setActiveDropdown(null);
                         }}
                       >
-                        {model}
+                        <span className="model-label" title={model.label}>
+                          {model.label.length > 25 ? model.label.slice(0, 22) + "..." : model.label}
+                        </span>
+                        <span className={`model-badge ${model.provider === "freeCloud" ? "cloud" : model.provider === "ollama" ? "local" : "byok"}`}>
+                          {model.provider === "freeCloud" ? "Cloud" : model.provider === "ollama" ? "Local" : "BYOK"}
+                        </span>
                       </button>
                     ))}
                   </div>
@@ -2537,6 +2965,876 @@ function AiResearchPage({
   );
 }
 
+function CloudProviderSettings({
+  settings,
+  onSettingsChange,
+  quotaPct,
+  usage,
+  onRecordAiRun
+}: {
+  settings: SettingsState;
+  onSettingsChange: (settings: SettingsState) => void;
+  quotaPct: number;
+  usage: AIUsage;
+  onRecordAiRun: () => void;
+}) {
+  const selectedCloudModel = settings.cloudModel || settings.selectedModel || "Gemini 3.5 Flash (High)";
+
+  return (
+    <div className="ai-provider-panel cloud-provider-panel">
+      <div className="ai-provider-head">
+        <span className="ai-provider-emblem">
+          <Cloud size={18} />
+        </span>
+        <div>
+          <p className="eyebrow">Cloud model routing</p>
+          <h2>Connect to Silk Road Cloud</h2>
+          <small>Run models through the managed cloud provider with quota tracking and no local model requirement.</small>
+        </div>
+      </div>
+
+      <div className="provider-list">
+        <ProviderRow name="Cloud provider" value="Silk Road Cloud" />
+        <ProviderRow name="Status" value="Free tier active" />
+        <ProviderRow name="Selected model" value={selectedCloudModel} />
+        <ProviderRow name="Daily usage" value={`${usage.freeCloudUsedToday}/${usage.freeCloudDailyLimit}`} />
+      </div>
+
+      <div className="cloud-model-grid">
+        {cloudModelOptions().map((model) => (
+          <button
+            type="button"
+            key={model.label}
+            className={selectedCloudModel === model.label ? "active" : ""}
+            onClick={() =>
+              onSettingsChange({
+                ...settings,
+                aiProvider: "freeCloud",
+                cloudModel: model.label,
+                selectedModel: model.label
+              })
+            }
+          >
+            <span>
+              <strong>{model.label}</strong>
+              <small>{model.detail}</small>
+            </span>
+            <em>{model.lane}</em>
+          </button>
+        ))}
+      </div>
+
+      <div className="cloud-quota-block">
+        <div className="quota-large">
+          <span style={{ width: `${quotaPct}%` }} />
+        </div>
+        <button type="button" className="primary-action compact-action" onClick={onRecordAiRun}>
+          <Sparkles size={15} />
+          Test cloud route
+        </button>
+      </div>
+      <p className="muted">Last AI run: {usage.lastRunAt}</p>
+    </div>
+  );
+}
+
+function OllamaProviderSettings({
+  settings,
+  onSettingsChange,
+  isOllamaLoading,
+  ollamaMessage,
+  ollamaModels,
+  ollamaStatus,
+  onRefresh
+}: {
+  settings: SettingsState;
+  onSettingsChange: (settings: SettingsState) => void;
+  isOllamaLoading: boolean;
+  ollamaMessage: string;
+  ollamaModels: OllamaModel[];
+  ollamaStatus: OllamaStatus | null;
+  onRefresh: () => void;
+}) {
+  return (
+    <div className="ai-provider-panel ollama-provider-panel">
+      <div className="settings-form-group">
+        <label>Ollama endpoint</label>
+        <input
+          type="text"
+          className="settings-input"
+          value={settings.localModelUrl}
+          onChange={(event) => onSettingsChange({ ...settings, localModelUrl: event.target.value })}
+        />
+      </div>
+      <div className="ollama-detect-panel">
+        <div className="panel-heading compact-heading">
+          <div>
+            <p className="eyebrow">Local models</p>
+            <h2>{ollamaStatus?.available ? "Ollama detected" : "Ollama not detected"}</h2>
+            <small>{ollamaMessage || "Silk Road checks the local Ollama library automatically."}</small>
+          </div>
+          <button
+            type="button"
+            className="icon-button"
+            title="Refresh Ollama models"
+            disabled={isOllamaLoading}
+            onClick={onRefresh}
+          >
+            <RefreshCw size={15} />
+          </button>
+        </div>
+        <div className="provider-list">
+          <ProviderRow
+            name="Status"
+            value={isOllamaLoading ? "Checking" : ollamaStatus?.available ? "Connected" : "Offline"}
+          />
+          <ProviderRow name="Models found" value={String(ollamaModels.length)} />
+          <ProviderRow
+            name="Selected model"
+            value={settings.aiProvider === "ollama" ? settings.selectedModel || "Choose one" : "Not using Ollama"}
+          />
+        </div>
+        <div className="ollama-model-list">
+          {ollamaModels.map((model) => (
+            <button
+              type="button"
+              key={model.name}
+              className={settings.aiProvider === "ollama" && settings.selectedModel === model.name ? "active" : ""}
+              onClick={() =>
+                onSettingsChange({
+                  ...settings,
+                  aiProvider: "ollama",
+                  selectedModel: model.name
+                })
+              }
+            >
+              <span>
+                <strong>{model.name}</strong>
+                <small>{model.modifiedAt ? `Modified ${formatOllamaModelDate(model.modifiedAt)}` : "Local Ollama model"}</small>
+              </span>
+              <em>{model.size ? compactBytes(model.size) : "local"}</em>
+            </button>
+          ))}
+          {!ollamaModels.length && (
+            <div className="empty-state">
+              Start Ollama or run `ollama pull llama3.2` to make local models available here.
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ByoKeyProviderSettings({
+  connectionMessage,
+  drafts,
+  onConnect,
+  onDisconnect,
+  onDraftChange,
+  onSettingsChange,
+  settings
+}: {
+  connectionMessage: string;
+  drafts: Record<ByoKeyProvider, string>;
+  onConnect: (provider: ByoKeyProvider) => void;
+  onDisconnect: (provider: ByoKeyProvider) => void;
+  onDraftChange: (provider: ByoKeyProvider, value: string) => void;
+  onSettingsChange: (settings: SettingsState) => void;
+  settings: SettingsState;
+}) {
+  const [expandedProviders, setExpandedProviders] = useState<Record<ByoKeyProvider, boolean>>(() => ({
+    openai: settings.aiProvider === "byoKey" && settings.byoProvider === "openai",
+    anthropic: settings.aiProvider === "byoKey" && settings.byoProvider === "anthropic",
+    gemini: settings.aiProvider === "byoKey" && settings.byoProvider === "gemini",
+    opencode: settings.aiProvider === "byoKey" && settings.byoProvider === "opencode"
+  }));
+
+  const toggleExpanded = (providerId: ByoKeyProvider) => {
+    setExpandedProviders((prev) => ({
+      ...prev,
+      [providerId]: !prev[providerId]
+    }));
+  };
+
+  return (
+    <div className="ai-provider-panel byo-provider-panel">
+      <div className="ai-provider-head">
+        <span className="ai-provider-emblem">
+          <KeyRound size={18} />
+        </span>
+        <div>
+          <p className="eyebrow">Bring your own keys</p>
+          <h2>Connect GPT, Claude, Gemini, or OpenCode</h2>
+          <small>Paste a provider key and route AI requests through your own account.</small>
+        </div>
+      </div>
+
+      <div className="byo-provider-grid">
+        {byoProviderOptions().map((provider) => {
+          const connection = settings.byoConnectedProviders?.[provider.id];
+          const active = settings.aiProvider === "byoKey" && settings.byoProvider === provider.id;
+          const isExpanded = expandedProviders[provider.id];
+
+          return (
+            <section className={active ? "byo-provider-card active" : "byo-provider-card"} key={provider.id}>
+              <div
+                className="byo-provider-card-head"
+                onClick={() => toggleExpanded(provider.id)}
+                style={{ cursor: "pointer", userSelect: "none" }}
+              >
+                <span className="byo-provider-icon">{provider.icon}</span>
+                <span>
+                  <strong>{provider.label}</strong>
+                  <small>{connection ? `Connected ${connection.label}` : provider.detail}</small>
+                </span>
+                <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                  <em>{connection ? "Ready" : "Needs key"}</em>
+                  <ChevronDown
+                    size={16}
+                    style={{
+                      transform: isExpanded ? "rotate(180deg)" : "rotate(0deg)",
+                      transition: "transform 0.2s ease",
+                      color: "var(--text-3)"
+                    }}
+                  />
+                </div>
+              </div>
+
+              {isExpanded && (
+                <div className="byo-provider-card-body">
+                  <label className="settings-form-group">
+                    <span>API key</span>
+                    <input
+                      type="password"
+                      className="settings-input"
+                      value={drafts[provider.id] || ""}
+                      onChange={(event) => onDraftChange(provider.id, event.target.value)}
+                      placeholder={provider.keyPlaceholder}
+                    />
+                  </label>
+                  <div className="byo-provider-actions">
+                    <button type="button" className="primary-action compact-action" onClick={() => onConnect(provider.id)}>
+                      <PlugZap size={15} />
+                      Connect
+                    </button>
+                    {connection && (
+                      <button type="button" className="ghost-button compact-action" onClick={() => onDisconnect(provider.id)}>
+                        <X size={15} />
+                        Disconnect
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </section>
+          );
+        })}
+      </div>
+      <div className="boundary-note">
+        <ShieldAlert size={16} />
+        Raw API keys are not saved in browser settings. Secure persistence should use an OS keychain or server vault.
+      </div>
+      <div style={{ marginTop: "12px" }}>
+        {connectionMessage && <p className="muted">{connectionMessage}</p>}
+      </div>
+    </div>
+  );
+}
+
+function ScannersPage({
+  activeTab,
+  onTabChange,
+  premarketScan,
+  trendJoinScan,
+  trendJoinWatchlist,
+  universeAssets,
+  selectedAsset,
+  telegramStatus,
+  telegramMessage,
+  onAddTrendJoinSymbol,
+  onExportScannerJson,
+  onOpenTradingView,
+  onRemoveTrendJoinSymbol,
+  onRunPremarketScanner,
+  onRunTrendJoinScanner,
+  onSelectSymbol,
+  onTestTelegramAlert
+}: {
+  activeTab: ScannerTab;
+  onTabChange: (tab: ScannerTab) => void;
+  premarketScan: PremarketScan;
+  trendJoinScan: TrendJoinScan;
+  trendJoinWatchlist: string[];
+  universeAssets: Asset[];
+  selectedAsset: Asset;
+  telegramStatus: TelegramStatus | null;
+  telegramMessage: string;
+  onAddTrendJoinSymbol: (symbol: string) => void;
+  onExportScannerJson: (kind: "premarket" | "trendJoin") => void;
+  onOpenTradingView: () => void;
+  onRemoveTrendJoinSymbol: (symbol: string) => void;
+  onRunPremarketScanner: () => void;
+  onRunTrendJoinScanner: () => void;
+  onSelectSymbol: (symbol: string) => void;
+  onTestTelegramAlert: () => void;
+}) {
+  const [symbolInput, setSymbolInput] = useState(selectedAsset.symbol);
+  const activeHitCount = trendJoinScan.hits.length;
+  const scannerPine = trendJoinPineScript();
+
+  return (
+    <section className="scanners-page">
+      <section className="news-hero panel scanner-hero">
+        <div>
+          <p className="eyebrow">Scanner console</p>
+          <h2>Premarket gaps, Trend Join Long, alerts, and backtests</h2>
+          <small>
+            TradingView-aware workflow modeled after the Claude MCP setup, kept inside Silk Road’s research boundary.
+          </small>
+        </div>
+        <div className="news-hero-actions">
+          <button type="button" className="ghost-button" onClick={onOpenTradingView}>
+            <BarChart3 size={16} />
+            TradingView bridge
+          </button>
+          <button type="button" className="primary-action" onClick={onRunPremarketScanner}>
+            <Play size={16} />
+            Run scan
+          </button>
+        </div>
+      </section>
+
+      <div className="scanner-metric-strip">
+        <ScannerMetric
+          icon={<TrendingUp size={17} />}
+          label="Premarket gappers"
+          value={String(premarketScan.gappers.length)}
+          detail={relativeScanTime(premarketScan.scannedAt)}
+        />
+        <ScannerMetric
+          icon={<Activity size={17} />}
+          label="TJL hits"
+          value={String(activeHitCount)}
+          detail={`${trendJoinScan.candidatesChecked} checked`}
+        />
+        <ScannerMetric
+          icon={<Smartphone size={17} />}
+          label="Telegram"
+          value={telegramStatus?.configured ? "Ready" : "Off"}
+          detail={telegramStatus?.configured ? "server-side secrets" : "token missing"}
+        />
+        <ScannerMetric
+          icon={<AlarmClock size={17} />}
+          label="Next window"
+          value={marketWindowLabel()}
+          detail="New York time gate"
+        />
+      </div>
+
+      <SegmentedControl
+        value={activeTab}
+        onChange={onTabChange}
+        options={[
+          { value: "premarket", label: "Premarket", icon: <TrendingUp size={15} /> },
+          { value: "trendJoin", label: "TJL", icon: <Activity size={15} /> },
+          { value: "backtests", label: "Backtests", icon: <Code2 size={15} /> },
+          { value: "automation", label: "Automation", icon: <TimerReset size={15} /> },
+          { value: "alerts", label: "Alerts", icon: <Smartphone size={15} /> }
+        ]}
+      />
+
+      {activeTab === "premarket" && (
+        <section className="panel scanner-panel">
+          <div className="panel-heading">
+            <div>
+              <p className="eyebrow">Scanner A</p>
+              <h2>Premarket gappers</h2>
+              <small>Filters: gap &gt; 5%, price &gt; $3, premarket volume &gt; 50K.</small>
+            </div>
+            <div className="scanner-actions">
+              <button type="button" className="ghost-button compact-action" onClick={() => onExportScannerJson("premarket")}>
+                <FileText size={15} />
+                JSON
+              </button>
+              <button type="button" className="primary-action compact-action" onClick={onRunPremarketScanner}>
+                <RefreshCw size={15} />
+                Refresh
+              </button>
+            </div>
+          </div>
+          <div className="scanner-table premarket-table">
+            <div className="scanner-table-head">
+              <span>Rank</span>
+              <span>Symbol</span>
+              <span>Price</span>
+              <span>Gap</span>
+              <span>PM vol</span>
+              <span>Catalyst</span>
+              <span />
+            </div>
+            {premarketScan.gappers.map((gapper) => (
+              <div className="scanner-row" key={gapper.symbol}>
+                <span>#{gapper.rank}</span>
+                <span className="scanner-symbol-cell">
+                  <strong>{gapper.symbol}</strong>
+                  <small>{gapper.name}</small>
+                </span>
+                <span>{preciseCurrency(gapper.price)}</span>
+                <span className="positive">+{gapper.gapPct.toFixed(2)}%</span>
+                <span>{compactNumber(gapper.premarketVolume)}</span>
+                <span className="scanner-catalyst">
+                  <strong>{gapper.catalyst ?? "Catalyst needed"}</strong>
+                  <small>{gapper.headlines[0] ?? "No headline attached"}</small>
+                </span>
+                <button
+                  type="button"
+                  className="icon-button"
+                  title={`Open ${gapper.symbol}`}
+                  onClick={() => onSelectSymbol(gapper.symbol)}
+                >
+                  <ExternalLink size={15} />
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {activeTab === "trendJoin" && (
+        <section className="panel scanner-panel">
+          <div className="panel-heading">
+            <div>
+              <p className="eyebrow">Scanner B</p>
+              <h2>Trend Join Long</h2>
+              <small>Checks daily breakout, 200 SMA regime, premarket high, and intraday HOD.</small>
+            </div>
+            <div className="scanner-actions">
+              <button type="button" className="ghost-button compact-action" onClick={() => onExportScannerJson("trendJoin")}>
+                <FileText size={15} />
+                JSON
+              </button>
+              <button type="button" className="primary-action compact-action" onClick={onRunTrendJoinScanner}>
+                <RefreshCw size={15} />
+                Run TJL
+              </button>
+            </div>
+          </div>
+
+          <div className="scanner-watchlist-editor">
+            <span>Watchlist</span>
+            <div className="scanner-chip-row">
+              {trendJoinWatchlist.map((symbol) => (
+                <button type="button" key={symbol} className="scanner-chip" onClick={() => onRemoveTrendJoinSymbol(symbol)}>
+                  {symbol}
+                  <X size={12} />
+                </button>
+              ))}
+            </div>
+            <label className="scanner-symbol-input">
+              <Search size={15} />
+              <input
+                value={symbolInput}
+                onChange={(event) => setSymbolInput(event.target.value.toUpperCase())}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    onAddTrendJoinSymbol(symbolInput);
+                    setSymbolInput("");
+                  }
+                }}
+                placeholder="Add symbol"
+              />
+            </label>
+          </div>
+
+          <div className="scanner-table tjl-table">
+            <div className="scanner-table-head">
+              <span>Symbol</span>
+              <span>Status</span>
+              <span>Price</span>
+              <span>Prev high</span>
+              <span>SMA200</span>
+              <span>PMH</span>
+              <span>HOD</span>
+              <span>Reason</span>
+            </div>
+            {trendJoinScan.allResults.map((result) => (
+              <div className="scanner-row" key={result.symbol}>
+                <span className="scanner-symbol-cell">
+                  <strong>{result.symbol}</strong>
+                  <small>{result.name}</small>
+                </span>
+                <TjlStatusBadge result={result.result} />
+                <span>{preciseCurrency(result.currPrice)}</span>
+                <span>{preciseCurrency(result.prevDailyHigh)}</span>
+                <span>{preciseCurrency(result.sma200)}</span>
+                <span>{preciseCurrency(result.pmh)}</span>
+                <span>{preciseCurrency(result.todayHod)}</span>
+                <span className="scanner-catalyst">
+                  <strong>{result.reason}</strong>
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {activeTab === "backtests" && (
+        <section className="scanner-backtest-grid">
+          <div className="panel scanner-panel">
+            <div className="panel-heading">
+              <div>
+                <p className="eyebrow">Pine strategy</p>
+                <h2>Trend Join Long backtest</h2>
+                <small>Copy into an existing TradingView Pine slot, compile, then read Strategy Tester results.</small>
+              </div>
+              <button type="button" className="ghost-button compact-action" onClick={() => void navigator.clipboard.writeText(scannerPine)}>
+                <Copy size={15} />
+                Copy Pine
+              </button>
+            </div>
+            <pre className="pine-preview">{scannerPine}</pre>
+          </div>
+          <div className="panel scanner-panel">
+            <div className="panel-heading">
+              <div>
+                <p className="eyebrow">Tester checklist</p>
+                <h2>Backtest workflow</h2>
+              </div>
+              <Code2 size={20} />
+            </div>
+            <div className="scanner-checklist">
+              <ProviderRow name="Chart" value="5-minute with extended hours" />
+              <ProviderRow name="Pine slot" value="Open existing strategy slot" />
+              <ProviderRow name="Compile" value="Stop on errors before auto-fix" />
+              <ProviderRow name="Results" value="Win rate, trades, P&L, profit factor" />
+              <ProviderRow name="Compare" value="Run v1 vs regime-filter v2" />
+            </div>
+          </div>
+        </section>
+      )}
+
+      {activeTab === "automation" && (
+        <section className="scanner-schedule-grid">
+          <ScheduleCard
+            icon={<TrendingUp size={18} />}
+            title="Premarket gappers"
+            schedule="Weekdays · 8:30am ET"
+            detail="Catch-up runs once if the laptop opens later before the scan becomes stale."
+          />
+          <ScheduleCard
+            icon={<Activity size={18} />}
+            title="Trend Join Long"
+            schedule="Every 30 min · 10am-2pm ET"
+            detail="Quiet mode only alerts on first run, new hit, or scanner error."
+          />
+          <ScheduleCard
+            icon={<TimerReset size={18} />}
+            title="Run ledger"
+            schedule="One run per scanner window"
+            detail="Daily run tracking prevents duplicate premarket messages and repeated TJL pings."
+          />
+        </section>
+      )}
+
+      {activeTab === "alerts" && (
+        <section className="panel scanner-panel scanner-alert-panel">
+          <div className="panel-heading">
+            <div>
+              <p className="eyebrow">Telegram alerts</p>
+              <h2>{telegramStatus?.configured ? "Phone alerts configured" : "Phone alerts not configured"}</h2>
+              <small>{telegramMessage || "Telegram status has not been checked yet."}</small>
+            </div>
+            <StatusDot active={Boolean(telegramStatus?.configured)} />
+          </div>
+          <div className="scanner-checklist">
+            <ProviderRow name="Premarket scanner" value="Send every daily run" />
+            <ProviderRow name="TJL scanner" value="First run, new hit, or error only" />
+            <ProviderRow name="Secrets" value="Server-side env only" />
+          </div>
+          <button type="button" className="primary-action compact-action" onClick={onTestTelegramAlert}>
+            <Send size={15} />
+            Send test alert
+          </button>
+        </section>
+      )}
+    </section>
+  );
+}
+
+function TradingViewPage({
+  indicatorPreset,
+  isBusy,
+  onCopyCommand,
+  onLaunch,
+  onOpenScanners,
+  onPortChange,
+  onRefresh,
+  onSelectSilkRoadAsset,
+  onSetIndicatorPreset,
+  onSetSymbol,
+  onSetTimeframe,
+  port,
+  selectedAsset,
+  status,
+  statusMessage,
+  symbol,
+  timeframe,
+  universeAssets
+}: {
+  indicatorPreset: IndicatorPreset;
+  isBusy: boolean;
+  onCopyCommand: (command: string) => void;
+  onLaunch: () => void;
+  onOpenScanners: () => void;
+  onPortChange: (port: number) => void;
+  onRefresh: () => void;
+  onSelectSilkRoadAsset: (symbol: string) => void;
+  onSetIndicatorPreset: (preset: IndicatorPreset) => void;
+  onSetSymbol: (symbol: string) => void;
+  onSetTimeframe: (timeframe: TradingViewTimeframe) => void;
+  port: number;
+  selectedAsset: Asset;
+  status: TradingViewStatus | null;
+  statusMessage: string;
+  symbol: string;
+  timeframe: TradingViewTimeframe;
+  universeAssets: Asset[];
+}) {
+  const indicatorText = indicatorPresetLabel(indicatorPreset);
+  const command = `Switch the chart to ${symbol || selectedAsset.symbol} on a ${timeframeLabel(timeframe)} timeframe and add ${indicatorText}.`;
+  const supportCommand = `Look at ${symbol || selectedAsset.symbol} on the daily chart and mark the most important support and resistance levels, plus today's premarket high.`;
+  const briefingCommand = `Give me an end-of-day briefing on ${symbol || selectedAsset.symbol}: what happened today, key levels respected or broken, and what to watch tomorrow.`;
+  const active = Boolean(status?.cdpConnected && status.apiAvailable);
+
+  return (
+    <section className="tradingview-page">
+      <section className="news-hero panel scanner-hero">
+        <div>
+          <p className="eyebrow">TradingView bridge</p>
+          <h2>Control and inspect the local TradingView Desktop session</h2>
+          <small>{statusMessage || "Check the local CDP bridge before running chart-aware scanners."}</small>
+        </div>
+        <div className="news-hero-actions">
+          <button type="button" className="ghost-button" onClick={onOpenScanners}>
+            <Activity size={16} />
+            Scanners
+          </button>
+          <button type="button" className="ghost-button" disabled={isBusy} onClick={onRefresh}>
+            <RefreshCw size={16} />
+            Check
+          </button>
+          <button type="button" className="primary-action" disabled={isBusy} onClick={onLaunch}>
+            <Play size={16} />
+            Launch TV
+          </button>
+        </div>
+      </section>
+
+      <div className="tradingview-grid">
+        <section className="panel tradingview-status-panel">
+          <div className="panel-heading">
+            <div>
+              <p className="eyebrow">Connection</p>
+              <h2>{active ? "Bridge online" : "Bridge offline"}</h2>
+            </div>
+            <StatusDot active={active} />
+          </div>
+          <div className="provider-list">
+            <ProviderRow name="CDP connected" value={status?.cdpConnected ? "Yes" : "No"} />
+            <ProviderRow name="API available" value={status?.apiAvailable ? "Yes" : "No"} />
+            <ProviderRow name="Active chart" value={status?.activeChart ? "Detected" : "Open a chart"} />
+            <ProviderRow name="Tabs visible" value={String(status?.tabCount ?? 0)} />
+            <ProviderRow name="Debug port" value={String(port)} />
+          </div>
+          <label className="tradingview-port-control">
+            <span>Port</span>
+            <input
+              value={port}
+              inputMode="numeric"
+              onChange={(event) => onPortChange(Number(event.target.value) || 9222)}
+            />
+          </label>
+          <code className="launch-command">{status?.launchCommand ?? `open -a TradingView --args --remote-debugging-port=${port}`}</code>
+        </section>
+
+        <section className="panel tradingview-command-panel">
+          <div className="panel-heading">
+            <div>
+              <p className="eyebrow">Chart controls</p>
+              <h2>Command builder</h2>
+            </div>
+            <BarChart3 size={20} />
+          </div>
+          <div className="tradingview-form-grid">
+            <label>
+              <span>Symbol</span>
+              <input value={symbol} onChange={(event) => onSetSymbol(event.target.value.toUpperCase())} />
+            </label>
+            <label>
+              <span>Timeframe</span>
+              <select value={timeframe} onChange={(event) => onSetTimeframe(event.target.value as TradingViewTimeframe)}>
+                {(["1", "5", "15", "60", "D", "W"] as TradingViewTimeframe[]).map((value) => (
+                  <option key={value} value={value}>{timeframeLabel(value)}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <SegmentedControl
+            value={indicatorPreset}
+            onChange={onSetIndicatorPreset}
+            options={[
+              { value: "momentum", label: "Momentum", icon: <Activity size={15} /> },
+              { value: "breakout", label: "Breakout", icon: <TrendingUp size={15} /> },
+              { value: "meanReversion", label: "Mean rev", icon: <BarChart3 size={15} /> }
+            ]}
+          />
+          <CommandTicket title="Switch chart and indicators" command={command} onCopy={onCopyCommand} />
+          <button type="button" className="ghost-button compact-action" onClick={() => onSelectSilkRoadAsset(symbol || selectedAsset.symbol)}>
+            <ArrowIcon />
+            Sync Silk Road selection
+          </button>
+        </section>
+
+        <section className="panel tradingview-command-panel wide">
+          <div className="panel-heading">
+            <div>
+              <p className="eyebrow">Analysis prompts</p>
+              <h2>Chart-reading actions</h2>
+            </div>
+            <Brain size={20} />
+          </div>
+          <div className="command-ticket-grid">
+            <CommandTicket title="Support, resistance, PMH" command={supportCommand} onCopy={onCopyCommand} />
+            <CommandTicket title="End-of-day briefing" command={briefingCommand} onCopy={onCopyCommand} />
+            <CommandTicket
+              title="Read watchlist movers"
+              command="Read my TradingView watchlist and tell me which names are up the most today."
+              onCopy={onCopyCommand}
+            />
+          </div>
+        </section>
+
+        <section className="panel tradingview-command-panel">
+          <div className="panel-heading">
+            <div>
+              <p className="eyebrow">Loaded universe</p>
+              <h2>Send asset to chart</h2>
+            </div>
+            <Search size={20} />
+          </div>
+          <div className="tradingview-asset-list">
+            {universeAssets
+              .filter((asset) => asset.dataStatus !== "catalog" && asset.price > 0)
+              .slice(0, 10)
+              .map((asset) => (
+                <button
+                  type="button"
+                  key={`${asset.type}-${asset.symbol}-tv`}
+                  onClick={() => {
+                    onSetSymbol(asset.symbol);
+                    onSelectSilkRoadAsset(asset.symbol);
+                  }}
+                >
+                  <span className={`asset-token ${asset.type.toLowerCase()}`}>{asset.symbol.slice(0, 2)}</span>
+                  <span>
+                    <strong>{asset.symbol}</strong>
+                    <small>{asset.name}</small>
+                  </span>
+                  <em>{pct(asset.changePct)}</em>
+                </button>
+              ))}
+          </div>
+        </section>
+      </div>
+    </section>
+  );
+}
+
+function ScannerMetric({
+  icon,
+  label,
+  value,
+  detail
+}: {
+  icon: React.ReactNode;
+  label: string;
+  value: string;
+  detail: string;
+}) {
+  return (
+    <div className="scanner-metric panel">
+      <span>{icon}</span>
+      <div>
+        <small>{label}</small>
+        <strong>{value}</strong>
+        <em>{detail}</em>
+      </div>
+    </div>
+  );
+}
+
+function ScheduleCard({
+  icon,
+  title,
+  schedule,
+  detail
+}: {
+  icon: React.ReactNode;
+  title: string;
+  schedule: string;
+  detail: string;
+}) {
+  return (
+    <section className="panel scanner-schedule-card">
+      <span>{icon}</span>
+      <div>
+        <p className="eyebrow">{title}</p>
+        <h2>{schedule}</h2>
+        <small>{detail}</small>
+      </div>
+    </section>
+  );
+}
+
+function CommandTicket({
+  title,
+  command,
+  onCopy
+}: {
+  title: string;
+  command: string;
+  onCopy: (command: string) => void;
+}) {
+  return (
+    <div className="command-ticket">
+      <span>
+        <strong>{title}</strong>
+        <small>{command}</small>
+      </span>
+      <button type="button" className="icon-button" title="Copy command" onClick={() => onCopy(command)}>
+        <Copy size={15} />
+      </button>
+    </div>
+  );
+}
+
+function StatusDot({ active }: { active: boolean }) {
+  return (
+    <div className={active ? "bridge-status-dot active" : "bridge-status-dot"}>
+      <span />
+    </div>
+  );
+}
+
+function TjlStatusBadge({ result }: { result: "PASS" | "fail_daily" | "fail_intraday" }) {
+  return <span className={`tjl-status ${result.toLowerCase()}`}>{result}</span>;
+}
+
+function ArrowIcon() {
+  return <ExternalLink size={15} />;
+}
+
 function SidebarButton({
   active,
   icon,
@@ -2549,7 +3847,7 @@ function SidebarButton({
   onClick: () => void;
 }) {
   return (
-    <button className={active ? "nav-link active" : "nav-link"} onClick={onClick}>
+    <button className={active ? "nav-link active" : "nav-link"} aria-label={label} onClick={onClick}>
       {icon}
       <span>{label}</span>
     </button>
@@ -2561,6 +3859,8 @@ function viewTitle(view: View) {
   if (view === "news") return "News";
   if (view === "portfolio") return "Portfolio profile";
   if (view === "settings") return "Provider settings";
+  if (view === "scanners") return "Scanner console";
+  if (view === "tradingView") return "TradingView bridge";
   return "Research workspace";
 }
 
@@ -2876,6 +4176,460 @@ function providerLabel(status: UniverseProviderState["stocks"], count: number): 
   if (status === "fallback") return `Fallback ${count.toLocaleString()}`;
   if (status === "error") return "Error";
   return "Idle";
+}
+
+function buildModelOptions(
+  settings: SettingsState,
+  ollamaModels: OllamaModel[]
+): Array<{ label: string; provider: AIProvider }> {
+  const cloudModels: Array<{ label: string; provider: AIProvider }> = [
+    { label: "Gemini 3.5 Flash (High)", provider: "freeCloud" },
+    { label: "Gemini 3.5 Flash", provider: "freeCloud" },
+    { label: "Gemini 3.5 Pro", provider: "freeCloud" }
+  ];
+  const localModels = ollamaModels.map((model) => ({
+    label: model.name,
+    provider: "ollama" as const
+  }));
+  const selectedLocalMissing =
+    settings.aiProvider === "ollama" &&
+    settings.selectedModel &&
+    !localModels.some((model) => model.label === settings.selectedModel);
+
+  return [
+    ...cloudModels,
+    ...(selectedLocalMissing
+      ? [{ label: settings.selectedModel as string, provider: "ollama" as const }]
+      : []),
+    ...localModels,
+    ...(localModels.length ? [] : [{ label: "Ollama (Local)", provider: "ollama" as const }]),
+    { label: "GPT-4o", provider: "byoKey" }
+  ];
+}
+
+function cloudModelOptions(): Array<{ label: string; detail: string; lane: string }> {
+  return [
+    {
+      label: "Gemini 3.5 Flash (High)",
+      detail: "Fast market summaries with higher quality routing.",
+      lane: "default"
+    },
+    {
+      label: "Gemini 3.5 Flash",
+      detail: "Lower-latency cloud model for quick scans.",
+      lane: "fast"
+    },
+    {
+      label: "Gemini 3.5 Pro",
+      detail: "Deeper cloud reasoning for long research papers.",
+      lane: "deep"
+    }
+  ];
+}
+
+function byoProviderOptions(): Array<{
+  id: ByoKeyProvider;
+  label: string;
+  detail: string;
+  defaultModel: string;
+  keyPlaceholder: string;
+  icon: React.ReactNode;
+}> {
+  return [
+    {
+      id: "openai",
+      label: "OpenAI GPT",
+      detail: "Use your OpenAI project key for GPT-family models.",
+      defaultModel: "gpt-4o",
+      keyPlaceholder: "sk-...",
+      icon: (
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16" style={{ color: "#10a37f" }}>
+          <path d="M14.949 6.547a3.94 3.94 0 0 0-.348-3.273 4.11 4.11 0 0 0-4.4-1.934A4.1 4.1 0 0 0 8.423.2 4.15 4.15 0 0 0 6.305.086a4.1 4.1 0 0 0-1.891.948 4.04 4.04 0 0 0-1.158 1.753 4.1 4.1 0 0 0-1.563.679A4 4 0 0 0 .554 4.72a3.99 3.99 0 0 0 .502 4.731 3.94 3.94 0 0 0 .346 3.274 4.11 4.11 0 0 0 4.402 1.933c.382.425.852.764 1.377.995.526.231 1.095.35 1.67.346 1.78.002 3.358-1.132 3.901-2.804a4.1 4.1 0 0 0 1.563-.68 4 4 0 0 0 1.14-1.253 3.99 3.99 0 0 0-.506-4.716m-6.097 8.406a3.05 3.05 0 0 1-1.945-.694l.096-.054 3.23-1.838a.53.53 0 0 0 .265-.455v-4.49l1.366.778q.02.011.025.035v3.722c-.003 1.653-1.361 2.992-3.037 2.996m-6.53-2.75a2.95 2.95 0 0 1-.36-2.01l.095.057 3.226 1.833a.53.53 0 0 0 .527 0l3.949-2.246v1.555a.05.05 0 0 1-.022.041L6.473 13.3c-1.454.826-3.311.335-4.15-1.098m-.85-6.94A3.02 3.02 0 0 1 3.07 3.949v3.785a.51.51 0 0 0 .262.451l3.93 2.237-1.366.779a.05.05 0 0 1-.048 0L2.585 9.342a2.98 2.98 0 0 1-1.113-4.094zm11.216 2.571L8.747 5.576l1.362-.776a.05.05 0 0 1 .048 0l3.265 1.86a3 3 0 0 1 1.173 1.207 2.96 2.96 0 0 1-.27 3.2 3.05 3.05 0 0 1-1.36.997V8.279a.52.52 0 0 0-.276-.445m1.36-2.015-.097-.057-3.226-1.855a.53.53 0 0 0-.53 0L6.249 6.153V4.598a.04.04 0 0 1 .019-.04L9.533 2.7a3.07 3.07 0 0 1 3.257.139c.474.325.843.778 1.066 1.303.223.526.289 1.103.191 1.664zM5.503 8.575 4.139 7.8a.05.05 0 0 1-.026-.037V4.049c0-.57.166-1.127.476-1.607s.752-.864 1.275-1.105a3.08 3.08 0 0 1"/>
+        </svg>
+      )
+    },
+    {
+      id: "anthropic",
+      label: "Anthropic Claude",
+      detail: "Use your Anthropic console key for Claude-family models.",
+      defaultModel: "claude-sonnet",
+      keyPlaceholder: "sk-ant-...",
+      icon: (
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 24 24" style={{ color: "#d97757" }}>
+          <path d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z"/>
+        </svg>
+      )
+    },
+    {
+      id: "gemini",
+      label: "Google Gemini",
+      detail: "Use your Google AI Studio key for Gemini-family models.",
+      defaultModel: "gemini-flash",
+      keyPlaceholder: "AIza...",
+      icon: (
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 24 24" style={{ color: "#38bdf8" }}>
+          <path d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z"/>
+        </svg>
+      )
+    },
+    {
+      id: "opencode",
+      label: "OpenCode Zen",
+      detail: "Use your OpenCode key for optimized coding and logic models.",
+      defaultModel: "opencode-coder",
+      keyPlaceholder: "oc-...",
+      icon: (
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24" style={{ color: "#a78bfa" }}>
+          <polyline points="16 18 22 12 16 6" />
+          <polyline points="8 6 2 12 8 18" />
+          <line x1="12" y1="4" x2="12" y2="20" />
+        </svg>
+      )
+    }
+  ];
+}
+
+function byoProviderMeta(provider: ByoKeyProvider) {
+  return byoProviderOptions().find((option) => option.id === provider) ?? byoProviderOptions()[0];
+}
+
+function maskApiKey(key: string): string {
+  const compact = key.trim();
+  if (compact.length <= 8) return "••••";
+  return `${compact.slice(0, 4)}...${compact.slice(-4)}`;
+}
+
+function isCloudDefaultModel(model?: string): boolean {
+  return !model || model.startsWith("Gemini ");
+}
+
+function buildOllamaResearchPrompt({
+  asset,
+  idea,
+  evidenceItems,
+  research
+}: {
+  asset: Asset;
+  idea: string;
+  evidenceItems: EvidenceItem[];
+  research: ReturnType<typeof researchSummary>;
+}): string {
+  const evidenceSummary = evidenceItems
+    .slice(0, 5)
+    .map((item) => `- ${item.date} ${item.source}: ${item.title}. ${item.summary}`)
+    .join("\n");
+
+  return [
+    "You are helping write a research-only market note for Silk Road.",
+    "Do not give personalized buy, sell, or hold instructions.",
+    `Asset: ${asset.symbol} - ${asset.name}`,
+    `Sector/theme: ${asset.sector}`,
+    `Price: ${asset.price}`,
+    `Session move: ${asset.changePct.toFixed(2)}%`,
+    `Existing rating: ${research.rating}`,
+    `Research request: ${idea || "No extra user request supplied."}`,
+    "Recent evidence:",
+    evidenceSummary || "- No live evidence available.",
+    "Write 4 concise bullets: setup, bullish evidence, risk/evidence gap, and what to monitor next."
+  ].join("\n");
+}
+
+function formatOllamaModelDate(value: string): string {
+  return new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric"
+  }).format(new Date(value));
+}
+
+function compactBytes(value: number): string {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let size = value;
+  let unitIndex = 0;
+
+  while (size >= 1024 && unitIndex < units.length - 1) {
+    size /= 1024;
+    unitIndex += 1;
+  }
+
+  return `${size.toFixed(size >= 10 || unitIndex === 0 ? 0 : 1)} ${units[unitIndex]}`;
+}
+
+function createPremarketScan(assetUniverse: Asset[], evidenceItems: EvidenceItem[]): PremarketScan {
+  const gappers = assetUniverse
+    .filter((asset) => asset.type === "Stock" && asset.dataStatus !== "catalog" && asset.price > 3)
+    .map((asset) => {
+      const hash = symbolHash(asset.symbol);
+      const gapPct = Math.max(0, asset.changePct * 2.15 + 2.65 + (hash % 160) / 100);
+      const premarketVolume = Math.round(parseMarketVolume(asset.volume) * 0.08 + (hash % 65000));
+      const relatedEvidence = evidenceItems.filter((item) => item.symbol === asset.symbol);
+
+      return {
+        rank: 0,
+        symbol: asset.symbol,
+        name: asset.name,
+        price: asset.price,
+        gapPct,
+        premarketVolume,
+        catalyst:
+          relatedEvidence[0]?.summary ??
+          `${asset.sector} momentum with above-threshold premarket interest.`,
+        headlines: relatedEvidence.slice(0, 2).map((item) => item.title)
+      };
+    })
+    .filter((gapper) => gapper.gapPct > 5 && gapper.premarketVolume > 50_000)
+    .sort((left, right) => right.gapPct - left.gapPct)
+    .slice(0, 10)
+    .map((gapper, index) => ({
+      ...gapper,
+      rank: index + 1,
+      gapPct: Number(gapper.gapPct.toFixed(2))
+    }));
+
+  return {
+    scannedAt: new Date().toISOString(),
+    gappers
+  };
+}
+
+function createTrendJoinScan(symbols: string[], assetUniverse: Asset[]): TrendJoinScan {
+  const allResults = symbols
+    .map((symbol) => assetUniverse.find((asset) => asset.symbol === symbol))
+    .filter((asset): asset is Asset => Boolean(asset))
+    .map((asset) => {
+      const hash = symbolHash(asset.symbol);
+      const currPrice = asset.price;
+      const prevDailyHigh = roundPrice(currPrice * (0.972 + (hash % 32) / 1000));
+      const prevDailyClose = roundPrice(currPrice * (0.934 + (hash % 52) / 1000));
+      const sma200 = roundPrice(currPrice * (0.82 + (hash % 90) / 1000));
+      const pmh = roundPrice(currPrice * (0.974 + (hash % 30) / 1000));
+      const todayHod = roundPrice(currPrice * (0.982 + (hash % 28) / 1000));
+      const dailyBreakout = currPrice > prevDailyHigh && prevDailyClose > sma200;
+      const intradayBreakout = currPrice > pmh && currPrice > todayHod;
+      const result: "PASS" | "fail_daily" | "fail_intraday" =
+        dailyBreakout && intradayBreakout ? "PASS" : dailyBreakout ? "fail_intraday" : "fail_daily";
+      const reason =
+        result === "PASS"
+          ? "Daily and intraday breakout conditions align."
+          : result === "fail_intraday"
+            ? "Daily regime is constructive, but price has not cleared PMH/HOD."
+            : "Price action has not cleared prior daily structure above SMA200.";
+
+      return {
+        symbol: asset.symbol,
+        name: asset.name,
+        result,
+        currPrice: roundPrice(currPrice),
+        prevDailyHigh,
+        prevDailyClose,
+        sma200,
+        pmh,
+        todayHod,
+        reason
+      };
+    });
+
+  return {
+    scannedAt: new Date().toISOString(),
+    candidatesChecked: allResults.length,
+    hits: allResults.filter((result) => result.result === "PASS"),
+    allResults
+  };
+}
+
+function normalizePremarketScan(
+  scan: PremarketScan,
+  assetUniverse: Asset[],
+  evidenceItems: EvidenceItem[]
+): PremarketScan {
+  if (Array.isArray(scan?.gappers) && typeof scan.scannedAt === "string") {
+    return scan;
+  }
+
+  return createPremarketScan(assetUniverse, evidenceItems);
+}
+
+function normalizeTrendJoinScan(
+  scan: TrendJoinScan,
+  symbols: string[],
+  assetUniverse: Asset[]
+): TrendJoinScan {
+  if (Array.isArray(scan?.allResults) && Array.isArray(scan.hits) && typeof scan.scannedAt === "string") {
+    return scan;
+  }
+
+  return createTrendJoinScan(symbols, assetUniverse);
+}
+
+function premarketExportPayload(scan: PremarketScan) {
+  return {
+    scanned_at: scan.scannedAt,
+    gappers: scan.gappers.map((gapper) => ({
+      rank: gapper.rank,
+      symbol: gapper.symbol,
+      price: gapper.price,
+      gap_pct: gapper.gapPct,
+      premarket_volume: gapper.premarketVolume,
+      catalyst: gapper.catalyst,
+      headlines: gapper.headlines
+    }))
+  };
+}
+
+function trendJoinExportPayload(scan: TrendJoinScan) {
+  return {
+    scanned_at: scan.scannedAt,
+    candidates_checked: scan.candidatesChecked,
+    hits: scan.hits.map((hit) => ({
+      symbol: hit.symbol,
+      curr_price: hit.currPrice,
+      prev_daily_high: hit.prevDailyHigh,
+      sma200: hit.sma200,
+      pmh: hit.pmh,
+      today_hod: hit.todayHod
+    })),
+    all_results: scan.allResults.map((result) => ({
+      symbol: result.symbol,
+      result: result.result
+    }))
+  };
+}
+
+function downloadJson(fileName: string, payload: unknown) {
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = fileName;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}
+
+function trendJoinPineScript(): string {
+  return `//@version=6
+strategy("Silk Road Trend Join Long", overlay=true, initial_capital=100000)
+
+sessionPremarket = input.session("0400-0930", "Premarket ET")
+sessionRegular = input.session("0930-1555", "Regular ET")
+smaLength = input.int(200, "Daily SMA length")
+
+dailyHigh = request.security(syminfo.tickerid, "D", high[1], lookahead=barmerge.lookahead_off)
+dailyClose = request.security(syminfo.tickerid, "D", close[1], lookahead=barmerge.lookahead_off)
+dailySma = request.security(syminfo.tickerid, "D", ta.sma(close, smaLength), lookahead=barmerge.lookahead_off)
+
+inPremarket = not na(time(timeframe.period, sessionPremarket))
+inRegular = not na(time(timeframe.period, sessionRegular))
+newDay = ta.change(time("D")) != 0
+
+var float pmh = na
+var float hod = na
+if newDay
+    pmh := na
+    hod := na
+if inPremarket
+    pmh := na(pmh) ? high : math.max(pmh, high)
+if inRegular and barstate.isconfirmed
+    hod := na(hod) ? high : math.max(hod, high)
+
+dailyBreakout = close > dailyHigh and dailyClose > dailySma
+intradayBreakout = close > pmh and close > nz(hod[1], hod)
+entry = dailyBreakout and intradayBreakout and strategy.position_size == 0
+
+if entry
+    strategy.entry("TJL", strategy.long)
+
+plot(dailyHigh, "Prior daily high", color=color.yellow)
+plot(dailySma, "Daily SMA200", color=color.blue)
+plot(pmh, "Premarket high", color=color.orange)`;
+}
+
+function relativeScanTime(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "not run";
+
+  return new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit"
+  }).format(date);
+}
+
+function marketWindowLabel(): string {
+  const now = new Date();
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    weekday: "short",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: false
+  }).formatToParts(now);
+  const weekday = parts.find((part) => part.type === "weekday")?.value ?? "";
+  const hour = Number(parts.find((part) => part.type === "hour")?.value ?? 0);
+  const minute = Number(parts.find((part) => part.type === "minute")?.value ?? 0);
+  const minutes = hour * 60 + minute;
+
+  if (["Sat", "Sun"].includes(weekday)) return "Closed";
+  if (minutes < 8 * 60 + 30) return "Premarket";
+  if (minutes >= 10 * 60 && minutes <= 14 * 60) return "TJL live";
+  if (minutes < 16 * 60) return "Open";
+  return "After close";
+}
+
+function timeframeLabel(value: TradingViewTimeframe): string {
+  const labels: Record<TradingViewTimeframe, string> = {
+    "1": "1-minute",
+    "5": "5-minute",
+    "15": "15-minute",
+    "60": "1-hour",
+    D: "daily",
+    W: "weekly"
+  };
+
+  return labels[value];
+}
+
+function indicatorPresetLabel(value: IndicatorPreset): string {
+  if (value === "breakout") return "VWAP, 200 SMA, volume, and Bollinger Bands";
+  if (value === "meanReversion") return "VWAP, RSI, Bollinger Bands, and 20 EMA";
+  return "200 SMA, VWAP, RSI, and volume";
+}
+
+function dateStamp(value: string): string {
+  return value.slice(0, 10);
+}
+
+function timeStampEt(value: string): string {
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false
+  })
+    .format(new Date(value))
+    .replace(":", "");
+}
+
+function parseMarketVolume(value: string): number {
+  const normalized = value.trim().toUpperCase();
+  const numeric = Number.parseFloat(normalized.replace(/[^0-9.]/g, ""));
+  if (Number.isNaN(numeric)) return 0;
+  if (normalized.includes("B")) return numeric * 1_000_000_000;
+  if (normalized.includes("M")) return numeric * 1_000_000;
+  if (normalized.includes("K")) return numeric * 1_000;
+  return numeric;
+}
+
+function roundPrice(value: number): number {
+  return Number(value.toFixed(2));
+}
+
+function symbolHash(symbol: string): number {
+  let hash = 0;
+  for (let index = 0; index < symbol.length; index += 1) {
+    hash = (hash * 31 + symbol.charCodeAt(index)) >>> 0;
+  }
+  return hash;
 }
 
 function createFallbackEvidence(asset: ReturnType<typeof getAsset>): EvidenceItem[] {

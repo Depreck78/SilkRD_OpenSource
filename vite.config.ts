@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import react from "@vitejs/plugin-react";
 import { defineConfig, loadEnv, type Plugin } from "vite";
 
@@ -16,12 +17,116 @@ export default defineConfig(({ mode }) => {
 
   return {
     base: "./",
-    plugins: [react(), alpacaProxyPlugin(env)],
+    plugins: [react(), ollamaProxyPlugin(env), tradingViewProxyPlugin(env), telegramProxyPlugin(env), alpacaProxyPlugin(env)],
     server: {
       port: 5173
     }
   };
 });
+
+function ollamaProxyPlugin(env: Record<string, string>): Plugin {
+  return {
+    name: "silk-road-ollama-proxy",
+    configureServer(server) {
+      server.middlewares.use(async (req, res, next) => {
+        if (!req.url?.startsWith("/api/ollama")) {
+          next();
+          return;
+        }
+
+        try {
+          const requestUrl = new URL(req.url, "http://localhost");
+
+          if (requestUrl.pathname === "/api/ollama/status") {
+            const apiBaseUrl = resolveOllamaApiBase(
+              requestUrl.searchParams.get("baseUrl") || env.OLLAMA_BASE_URL
+            );
+            writeJson(res, await readOllamaStatus(apiBaseUrl));
+            return;
+          }
+
+          if (requestUrl.pathname === "/api/ollama/generate" && req.method === "POST") {
+            const body = await readJsonBody<{
+              baseUrl?: string;
+              model?: string;
+              prompt?: string;
+            }>(req);
+            const apiBaseUrl = resolveOllamaApiBase(body.baseUrl || env.OLLAMA_BASE_URL);
+            writeJson(res, await generateOllamaText(apiBaseUrl, body.model, body.prompt));
+            return;
+          }
+
+          writeJson(res, { error: "Unsupported Ollama proxy path" }, 404);
+        } catch (error) {
+          writeJson(
+            res,
+            { error: error instanceof Error ? error.message : "Ollama proxy failed" },
+            500
+          );
+        }
+      });
+    }
+  };
+}
+
+function tradingViewProxyPlugin(env: Record<string, string>): Plugin {
+  const defaultPort = Number(env.TRADINGVIEW_CDP_PORT || 9222);
+
+  return {
+    name: "silk-road-tradingview-proxy",
+    configureServer(server) {
+      server.middlewares.use(async (req, res, next) => {
+        if (!req.url?.startsWith("/api/tradingview")) {
+          next();
+          return;
+        }
+
+        const requestUrl = new URL(req.url, "http://localhost");
+        const port = Number(requestUrl.searchParams.get("port") || defaultPort);
+
+        if (requestUrl.pathname === "/api/tradingview/status") {
+          writeJson(res, await readTradingViewStatus(port));
+          return;
+        }
+
+        if (requestUrl.pathname === "/api/tradingview/launch") {
+          writeJson(res, await launchTradingViewDesktop(port));
+          return;
+        }
+
+        writeJson(res, { error: "Unsupported TradingView proxy path" }, 404);
+      });
+    }
+  };
+}
+
+function telegramProxyPlugin(env: Record<string, string>): Plugin {
+  return {
+    name: "silk-road-telegram-proxy",
+    configureServer(server) {
+      server.middlewares.use(async (req, res, next) => {
+        if (!req.url?.startsWith("/api/telegram")) {
+          next();
+          return;
+        }
+
+        const requestUrl = new URL(req.url, "http://localhost");
+
+        if (requestUrl.pathname === "/api/telegram/status") {
+          writeJson(res, telegramStatus(env));
+          return;
+        }
+
+        if (requestUrl.pathname === "/api/telegram/test") {
+          writeJson(res, await sendTelegramMessage(env, "Silk Road test alert: scanner notifications are wired."));
+          return;
+        }
+
+        writeJson(res, { error: "Unsupported Telegram proxy path" }, 404);
+      });
+    }
+  };
+}
 
 function alpacaProxyPlugin(env: Record<string, string>): Plugin {
   const dataBaseUrl = env.ALPACA_DATA_BASE_URL || "https://data.alpaca.markets";
@@ -231,4 +336,234 @@ function writeJson(res: { statusCode: number; setHeader: (name: string, value: s
   res.statusCode = status;
   res.setHeader("content-type", "application/json");
   res.end(JSON.stringify(body));
+}
+
+async function readOllamaStatus(apiBaseUrl: string) {
+  const checkedAt = new Date().toISOString();
+
+  try {
+    const response = await fetch(`${apiBaseUrl}/tags`, {
+      headers: { Accept: "application/json" }
+    });
+
+    if (!response.ok) {
+      throw new Error(`Ollama tags failed with ${response.status}`);
+    }
+
+    const payload = (await response.json()) as {
+      models?: Array<{
+        name?: string;
+        model?: string;
+        modified_at?: string;
+        size?: number;
+        digest?: string;
+      }>;
+    };
+    const models = (payload.models ?? [])
+      .map((model) => ({
+        name: model.name || model.model || "",
+        model: model.model,
+        modifiedAt: model.modified_at,
+        size: model.size,
+        digest: model.digest
+      }))
+      .filter((model) => model.name);
+
+    return {
+      available: true,
+      baseUrl: apiBaseUrl,
+      models,
+      checkedAt,
+      message: models.length
+        ? `${models.length} local Ollama model${models.length === 1 ? "" : "s"} detected.`
+        : "Ollama is running, but no local models were returned."
+    };
+  } catch {
+    return {
+      available: false,
+      baseUrl: apiBaseUrl,
+      models: [],
+      checkedAt,
+      message: "Ollama is not reachable at the configured local endpoint."
+    };
+  }
+}
+
+async function generateOllamaText(apiBaseUrl: string, model?: string, prompt?: string) {
+  if (!model || !prompt) {
+    throw new Error("Ollama generation needs model and prompt");
+  }
+
+  const response = await fetch(`${apiBaseUrl}/generate`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      Accept: "application/json"
+    },
+    body: JSON.stringify({
+      model,
+      prompt,
+      stream: false,
+      options: {
+        temperature: 0.3
+      }
+    })
+  });
+
+  if (!response.ok) {
+    throw new Error(`Ollama generate failed with ${response.status}`);
+  }
+
+  const payload = (await response.json()) as { response?: string; model?: string };
+  return {
+    model: payload.model || model,
+    text: payload.response?.trim() || ""
+  };
+}
+
+async function readJsonBody<T>(req: NodeJS.ReadableStream): Promise<T> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+
+  return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as T;
+}
+
+function resolveOllamaApiBase(value?: string | null): string {
+  const raw = value?.trim() || "http://127.0.0.1:11434/api";
+  const url = new URL(raw);
+  const host = url.hostname.toLowerCase();
+  const isLocalhost = host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+
+  if (!isLocalhost) {
+    throw new Error("Ollama endpoint must be localhost or 127.0.0.1");
+  }
+
+  const pathname = url.pathname.replace(/\/+$/, "");
+  url.pathname = pathname.endsWith("/api") ? pathname : `${pathname}/api`;
+  url.search = "";
+  url.hash = "";
+
+  return url.toString().replace(/\/+$/, "");
+}
+
+async function readTradingViewStatus(port: number) {
+  const checkedAt = new Date().toISOString();
+  const launchCommand = tradingViewLaunchCommand(port);
+
+  try {
+    const [versionResponse, tabsResponse] = await Promise.all([
+      fetch(`http://127.0.0.1:${port}/json/version`),
+      fetch(`http://127.0.0.1:${port}/json/list`)
+    ]);
+
+    const versionPayload = (await versionResponse.json()) as { webSocketDebuggerUrl?: string };
+    const tabsPayload = (await tabsResponse.json()) as Array<{ title?: string; url?: string; webSocketDebuggerUrl?: string }>;
+    const chartTab =
+      tabsPayload.find((tab) => isTradingViewChartTab(tab.title, tab.url)) ??
+      tabsPayload.find((tab) => tab.webSocketDebuggerUrl);
+
+    return {
+      configuredPort: port,
+      cdpConnected: versionResponse.ok,
+      apiAvailable: versionResponse.ok && tabsResponse.ok,
+      activeChart: Boolean(chartTab && isTradingViewChartTab(chartTab.title, chartTab.url)),
+      tabCount: tabsPayload.length,
+      activeTitle: chartTab?.title,
+      websocketUrl: chartTab?.webSocketDebuggerUrl || versionPayload.webSocketDebuggerUrl,
+      checkedAt,
+      launchCommand,
+      message: chartTab
+        ? "TradingView Desktop is reachable through the local debug bridge."
+        : "TradingView is reachable, but no active chart tab was detected."
+    };
+  } catch {
+    return {
+      configuredPort: port,
+      cdpConnected: false,
+      apiAvailable: false,
+      activeChart: false,
+      tabCount: 0,
+      checkedAt,
+      launchCommand,
+      message: `Launch TradingView Desktop with remote debugging on port ${port}.`
+    };
+  }
+}
+
+async function launchTradingViewDesktop(port: number) {
+  const command = tradingViewLaunchCommand(port);
+
+  if (process.platform !== "darwin") {
+    return {
+      ok: false,
+      command,
+      message: "Automatic launch is only wired for macOS. Run the command manually on this platform."
+    };
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    execFile("open", ["-a", "TradingView", "--args", `--remote-debugging-port=${port}`], (error) => {
+      if (error) {
+        reject(error);
+        return;
+      }
+
+      resolve();
+    });
+  });
+
+  return {
+    ok: true,
+    command,
+    message: `TradingView launch requested on debug port ${port}. Open a chart tab before running scanners.`
+  };
+}
+
+function tradingViewLaunchCommand(port: number): string {
+  return `open -a TradingView --args --remote-debugging-port=${port}`;
+}
+
+function isTradingViewChartTab(title = "", url = ""): boolean {
+  const haystack = `${title} ${url}`.toLowerCase();
+  return haystack.includes("tradingview") && !haystack.includes("new tab");
+}
+
+function telegramStatus(env: Record<string, string>, message?: string) {
+  const configured = Boolean(env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_CHAT_ID);
+
+  return {
+    configured,
+    checkedAt: new Date().toISOString(),
+    message:
+      message ??
+      (configured
+        ? "Telegram bot token and chat ID are configured server-side."
+        : "Add TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID to .env.local to enable alerts.")
+  };
+}
+
+async function sendTelegramMessage(env: Record<string, string>, text: string) {
+  if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) {
+    return telegramStatus(env);
+  }
+
+  const body = new URLSearchParams({
+    chat_id: env.TELEGRAM_CHAT_ID,
+    text,
+    parse_mode: "Markdown"
+  });
+  const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/x-www-form-urlencoded"
+    },
+    body
+  });
+
+  return telegramStatus(
+    env,
+    response.ok ? "Telegram test alert sent." : `Telegram test failed with ${response.status}.`
+  );
 }
